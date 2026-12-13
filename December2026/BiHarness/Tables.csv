@@ -1,0 +1,55 @@
+﻿87,Recorded dimensions,Distinct codes,Minimum mistakes in 9 cases
+87,"F, C, R",8,1
+87,Add naming,9,0
+87,Drop repetition,4,5
+88,Condition,Target / rival scores,Selection at 0.60 and 0.10
+88,Weak link,0.49 / 0.36,Withhold
+88,Shared cue,0.64 / 0.55,Withhold
+88,Distinct cue,0.64 / 0.38,Target
+88,Rival capture,0.49 / 0.68,Rival
+89,Names consistent with input,Exact recovery,Extra binary answers
+89,1,100.0%,0
+89,2,50.0%,1
+89,3,33.3%,2
+89,5,20.0%,3
+90,Dependence pattern,Correct use and name,Use without naming
+90,Minimum overlap,30%,55%
+90,Independence,38.25%,46.75%
+90,Maximum overlap,45%,40%
+91,Requested grade,Identified / 40,Names among identified
+91,Category,40,38/40 = 95.0%
+91,Basic,36,30/36 = 83.3%
+91,Specific,32,16/32 = 50.0%
+92,Listeners’ alternatives,Cumulative bits,Bits per second
+92,16,0.0,Undefined
+92,8,1.0,0.50
+92,2,3.0,0.60
+92,1,4.0,0.50
+93,Source of change,Lead over rival,Smallest target-only boost
+93,Low strength,0.21,0.18
+93,Tight competition,0.02,0.13
+93,Both limits,0.01,0.14
+93,Already eligible,0.27,0.00
+94,Input,Spoken correct,Written correct
+94,Picture,12/30,24/30
+94,Touch,25/30,26/30
+94,Definition,23/30,25/30
+95,Context,Bengali / English,P(Bengali | concept)
+95,Unspecified,6 / 4,60.0%
+95,Bengali requested,18 / 4,81.8%
+95,English requested,6 / 12,33.3%
+96,Cells measured,Trials per cell,Nominal standard error
+96,36,5,0.224
+96,18,10,0.158
+96,12,15,0.129
+96,6,30,0.091
+97,Overlap with new item,Update norm,Collateral change
+97,0,0.200,0 by construction
+97,0.6,0.250,0 by construction
+97,0.8,0.333,0 by construction
+97,0.99,1.418,0 by construction
+98,Probe,Before / 100,After / 100
+98,Recognition,94,93
+98,Comprehension,92,91
+98,Naming,90,40
+98,Action,88,86
