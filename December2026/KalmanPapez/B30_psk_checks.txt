@@ -1,0 +1,134 @@
+"""B30 independent checks. Python 3 + NumPy. Recomputes the paper's closed forms and spot-checks the simulation by
+direct Gaussian conditioning and Monte Carlo. Run from any folder: python3 B30_psk_checks.py"""
+import os, sys, json, numpy as np
+from fractions import Fraction as F
+from itertools import permutations, combinations
+from math import factorial, comb, sqrt
+HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, os.path.join(HERE, 'build', 'sim')); import psk_model as M
+rng = np.random.default_rng(1953); n = 0
+def ok(cond, msg):
+    global n
+    assert cond, msg; n += 1; print('ok', n, msg)
+
+def direct_values(m, rho, s, kappa, r, sA2=0.25):
+    """v(S) by conditioning the joint Gaussian of (X, Y, D, A, Y1..Ym) directly (no information shortcut)."""
+    SigY = M.y_noise_cov(m, rho, s); P0 = np.array([[1, kappa], [kappa, 1.]]); N = m + 1
+    H = np.zeros((N + 1, 2)); H[0, 0] = 1; H[1, 0] = 1; H[2:, 1] = 1          # rows: D, A, Y_j
+    Rn = np.zeros((N + 1, N + 1)); Rn[0, 0] = r; Rn[1, 1] = sA2; Rn[2:, 2:] = SigY
+    C = H @ P0 @ H.T + Rn; Cxz = P0 @ H.T
+    def post(rows):
+        rows = [0] + rows
+        return np.trace(P0 - Cxz[:, rows] @ np.linalg.solve(C[np.ix_(rows, rows)], Cxz[:, rows].T))
+    base = post([]); v = np.zeros(2 ** N)
+    for S in range(2 ** N):
+        v[S] = base - post([i + 1 for i in range(N) if S >> i & 1])
+    return v
+
+# 1. B29 tables by exact enumeration over orderings with fractions
+def b29(m, P):
+    A = P * P / (P + F(1, 4)); val = lambda S: ('A' in S) * A + F(len(set(S) - {'A'}), len(set(S) - {'A'}) + 1)
+    names = ['A'] + [f'Y{j}' for j in range(m)]; phi = dict.fromkeys(names, F(0))
+    for o in permutations(names):
+        s = set()
+        for i in o: old = val(s); s.add(i); phi[i] += (val(s) - old) / factorial(len(names))
+    return phi
+ok(b29(2, F(3, 5))['A'] == F(36, 85) and b29(2, F(2, 5))['A'] == F(16, 65) and b29(2, F(1, 5))['A'] == F(4, 45), 'B29 Table 3 A credits 36/85, 16/65, 4/45')
+ok(b29(3, F(2, 5))['Y0'] == F(1, 4), 'B29 Table 4 Shapley Y credit 1/4 with three Y cues')
+# 2. model values against direct conditioning
+mx = 0
+for _ in range(40):
+    m = int(rng.integers(1, 7)); rho = float(rng.choice([0, .3, .6])); s = float(rng.choice([0, .5, 1])); kap = float(rng.choice([0, .5])); r = float(rng.uniform(.05, 9))
+    v, _ = M.values(M.y_info_table(M.y_noise_cov(m, rho, s)), 0.25, r, kap); mx = max(mx, np.abs(v - direct_values(m, rho, s, kap, r)).max())
+ok(mx < 1e-10, f'model coalition values equal direct Gaussian conditioning in 40 random worlds (max error {mx:.1e})')
+# 3. closed-form crossover
+for m in range(1, 7):
+    for rho in (0, .3, .6):
+        P = M.p_star(m, rho); c = 1 + m + (m - 1) * rho
+        assert abs(P * P / (P + .25) - 1 / c) < 1e-12
+ok(True, 'P* solves P^2/(P + 1/4) = 1/(1 + m + (m - 1) rho) for m = 1..6, three rho')
+ok(abs(M.p_star(2) - 0.5) < 1e-15 and abs(M.p_star(1) - (1 + sqrt(3)) / 4) < 1e-15 and abs(M.p_star(3) - (1 + sqrt(5)) / 8) < 1e-15, 'P* = 1/2 (m = 2), 0.683 (m = 1), 0.405 (m = 3); m = 2 is B29 Proposition 1')
+ok([round(M.p_star(m), 3) for m in range(1, 7)] == [0.683, 0.5, 0.405, 0.345, 0.304, 0.273], 'P* table 0.683, 0.500, 0.405, 0.345, 0.304, 0.273')
+for m in range(2, 7):
+    for rho in (0.3, 0.6):
+        v = direct_values(m, rho, 0, 0, 1e9); phi = M.weight_matrices(m + 1)[0]['shapley'] @ v
+        assert np.allclose(phi[1:], 1 / (1 + m + (m - 1) * rho), atol=1e-8)
+ok(True, 'with equicorrelated errors each Y cue earns 1/(1 + m + (m - 1) rho) by brute force, m = 2..6')
+# 4. retention increment closed form and storage crossover
+for m in range(1, 8):
+    for p in (0.05, 0.1, 0.3, 0.5, 0.9):
+        direct = sum(comb(m - 1, k) * p ** k * (1 - p) ** (m - 1 - k) / ((k + 1) * (k + 2)) for k in range(m))
+        assert abs(direct - M.y_retention_increment(m, p)) < 1e-12
+        P = M.p_star_retention(m, p); assert abs(P * P / (P + .25) - direct) < 1e-12
+ok(True, 'E[1/((k+1)(k+2))], k ~ Bin(m-1, p), has the closed form [1 - (1-p)^(m+1) - (m+1)p(1-p)^m]/(m(m+1)p^2); storage crossover solves it')
+ok(abs(M.y_retention_increment(3, .5) - 11 / 48) < 1e-14 and abs(M.y_retention_increment(4, 1e-3) - 0.5) < 2e-3, 'p = 1/2 gives Banzhaf 11/48 (m = 3); p -> 0 gives isolation 1/2')
+# 5. Proposition 2 on arbitrary games: one rehearsal changes expected value by (pi_hi - pi_lo) x semivalue at pi_lo
+for _ in range(20):
+    N = int(rng.integers(3, 7)); v = rng.normal(size=2 ** N); v[0] = 0; ph, pl = rng.uniform(.6, 1), rng.uniform(0, .6)
+    Q = M.retention_weights(N, [(i,) for i in range(N)], ph, pl); Q0 = M.retention_weights(N, [()], ph, pl)
+    sv = M.semivalue_matrix(N, pl) @ v
+    assert np.allclose(Q @ v - Q0 @ v, (ph - pl) * sv)
+ok(True, 'Proposition 2: raising one retention probability changes expected value by (pi_hi - pi_lo) times the p = pi_lo semivalue (20 random games)')
+# 6. Owen: Shapley = integral of the semivalue over p
+x, w = np.polynomial.legendre.leggauss(20); x = (x + 1) / 2; w = w / 2
+for _ in range(10):
+    N = int(rng.integers(2, 8)); v = rng.normal(size=2 ** N); v[0] = 0
+    integ = sum(wi * (M.semivalue_matrix(N, xi) @ v) for xi, wi in zip(x, w))
+    assert np.allclose(integ, M.weight_matrices(N)[0]['shapley'] @ v)
+ok(True, 'Owen 1972: Shapley value equals the integral over p of the semivalue (10 random games, N up to 7)')
+# 7. three-point Gauss rule exact through N = 6
+GLx = np.array([.5 - sqrt(15) / 10, .5, .5 + sqrt(15) / 10]); GLw = np.array([5, 8, 5]) / 18
+errs = {}
+for N in range(2, 9):
+    v = rng.normal(size=2 ** N); v[0] = 0
+    errs[N] = np.abs(sum(wi * (M.semivalue_matrix(N, xi) @ v) for xi, wi in zip(GLx, GLw)) - M.weight_matrices(N)[0]['shapley'] @ v).max()
+ok(all(errs[N] < 1e-12 for N in range(2, 7)) and errs[7] > 1e-8, f'B25 three-point rule exact for N <= 6 players, not for N = 7 (error {errs[7]:.1e} on a random game)')
+# 8. expected test error formula against Monte Carlo with readings and Bayesian prediction
+for (m, rho, s, kap, P, R_, pl) in [(3, 0.3, 0.5, 0.5, 0.4, (0, 2), 0.3), (2, 0, 0, 0, 0.6, (0,), 0.1), (5, 0.6, 1.0, 0.0, 0.2, (1, 3, 5), 0.5)]:
+    N = m + 1; r = P / (1 - P); v, tr0 = M.values(M.y_info_table(M.y_noise_cov(m, rho, s)), .25, r, kap)
+    analytic = tr0 - M.retention_weights(N, [R_], .9, pl)[0] @ v
+    T = 200000; P0 = np.array([[1, kap], [kap, 1.]]); Lp = np.linalg.cholesky(P0); SigY = M.y_noise_cov(m, rho, s); Ly = np.linalg.cholesky(SigY)
+    st = rng.standard_normal((T, 2)) @ Lp.T; d = st[:, 0] + sqrt(r) * rng.standard_normal(T); a = st[:, 0] + .5 * rng.standard_normal(T)
+    ys = st[:, 1:2] + rng.standard_normal((T, m)) @ Ly.T
+    keep = rng.random((T, N)) < np.array([.9 if i in R_ else pl for i in range(N)])
+    err = np.zeros(T)
+    for pat in np.unique((keep * (1 << np.arange(N))).sum(1)):
+        sel = (keep * (1 << np.arange(N))).sum(1) == pat; rows = [i for i in range(N) if pat >> i & 1]
+        H = [[1, 0]] + [[1, 0] if i == 0 else [0, 1] for i in rows]; H = np.array(H, float)
+        Rn = np.zeros((len(H), len(H))); Rn[0, 0] = r
+        for u, i in enumerate(rows):
+            for w_, j in enumerate(rows):
+                if i == 0 and j == 0: Rn[u + 1, w_ + 1] = .25
+                elif i > 0 and j > 0: Rn[u + 1, w_ + 1] = SigY[i - 1, j - 1]
+        z = np.c_[d[sel], np.stack([a[sel] if i == 0 else ys[sel, i - 1] for i in rows], 1)] if rows else d[sel][:, None]
+        G = P0 @ H.T @ np.linalg.inv(H @ P0 @ H.T + Rn); err[sel] = ((z @ G.T - st[sel]) ** 2).sum(1)
+    se = err.std() / sqrt(T)
+    assert abs(err.mean() - analytic) < 4 * se, (err.mean(), analytic, se)
+ok(True, 'expected test error used for regret matches Monte Carlo with readings, random retention and Bayesian prediction (3 worlds, 200,000 probes each, within 4 SE)')
+# 9. drift q and later noise R enter only through r = q + R (Kalman prediction + RTS step)
+for q, Rr in [(1 / 6, 1 / 2), (0.5, 1 / 6), (0.0, 2 / 3)]:
+    p = 1 / 5; pred = p + q; K = pred / (pred + Rr); J = p / pred; var = p + J ** 2 * ((1 - K) * pred - pred)
+    assert abs(var - 1 / (5 + 1 / (q + Rr))) < 1e-14
+ok(True, 'smoothed variance of the earlier X depends on q and R only through r = q + R (three splits of r = 2/3)')
+# 10. replay closed forms
+for k in range(0, 9):
+    vb = 1 / (6 + 4 * k); wA = vb * 4 * (1 + k); wD = vb
+    mse = (1 - wA - wD) ** 2 + wA ** 2 / 4 + wD ** 2
+    assert abs(vb - 1 / (1 + 4 * (1 + k) + 1)) < 1e-15 and mse >= 1 / 6 - 1e-15
+rp = json.load(open(os.path.join(HERE, 'build', 'results', 'replay.json')))['rows']
+ok(all(abs(row['believed_var_faulty'] - 1 / (6 + 4 * row['k'])) < 1e-12 and abs(row['mse_faulty_mc'] - row['true_mse_faulty_exact']) < 0.004 for row in rp), 'replay: believed variance 1/(6 + 4k); Monte Carlo error matches the closed form')
+ok(abs(rp[-1]['true_mse_faulty_exact'] - 0.2258) < 5e-4 and abs(rp[-1]['coverage_faulty']['0.95'] - 0.5) < 0.01, 'eight replays: actual error 0.226 against believed 0.026; nominal 95% intervals cover about 50%')
+# 11. estimators are unbiased in the limit (one game, many samples)
+m = 3; N = 4; v, _ = M.values(M.y_info_table(M.y_noise_cov(m, 0, 1.0)), .25, 1.0, 0.5); phi = M.weight_matrices(N)[0]['shapley'] @ v
+th = rng.random(400000) * 2 * np.pi; p = np.clip((1 - np.cos(th)) / 2, 1e-12, 1 - 1e-12); g = np.pi / 2 * np.abs(np.sin(th))
+Z = rng.random((len(p), N)) < p[:, None]; Sm = (Z * (1 << np.arange(N))).sum(1); Rv = v[Sm] - (v[0] + p * (v[-1] - v[0]))
+X = g[:, None] * Rv[:, None] * np.where(Z, 1 / p[:, None], -1 / (1 - p[:, None]))
+ok(np.all(np.abs(X.mean(0) - phi) < 4 * X.std(0) / sqrt(len(p))), 'B26 theta-gain estimator is unbiased for Shapley (400,000 samples, within 4 SE)')
+# 12. grid-level facts
+g = np.load(os.path.join(HERE, 'build', 'results', 'grid.npz')); I = [str(x) for x in g['IDEAL']]
+ok(np.nanmax(g['ideal_reg'][..., 0, :, I.index('prospective')]) < 1e-12, 'ideal retention-weighted rule has zero regret at one rehearsal in every grid condition (Proposition 2)')
+ok(np.nanmax(g['ideal_reg'][..., I.index('greedy')]) < 1e-12, 'ideal greedy expected-gain rule matched the brute-force oracle in every grid condition')
+S = json.load(open(os.path.join(HERE, 'build', 'results', 'summary.json')))
+ok(S['interval_check'] == {'n': 162, 'agree': 160}, 'ideal Shapley regret at b = 1 is positive exactly between P* and the storage crossover in 160 of 162 cells; the two others are the tie at P = 1/2, m = 2')
+ok(S['n_conditions'] == int((~np.isnan(g['oracle_gain'])).sum()) and S['seeds'] == 1000, f"{S['n_conditions']} grid conditions with 1,000 learners each")
+ok(S['storage_fail'] and S['storage_stat'] > 0.05 and not S['S_pass'] and S['K_pass_count'] == 1, 'pre-stated outcomes: storage fails, S fails (against Banzhaf), K passes only for m = 1')
+print(f'all {n} checks pass')
