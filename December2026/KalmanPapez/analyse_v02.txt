@@ -1,0 +1,135 @@
+"""Proposed analyse_v02.py (review copy of the kit's analyse.py 0.1 with additions; original left unchanged).
+python -I analyse_v02.py records_folder output_folder   (Python 3.11+, NumPy)
+Additions: refuses to run with -O; reads 0.1 and 0.2 files; identical duplicate files are skipped and
+listed, differing duplicates stop; r32_participants.csv with order, crossing, side, edits, quiz and
+help; order-specific and first-block summaries; R32 probe rounds (v0.2: credits 0.30/0.40 in F,
+0.36/0.42 in R) kept out of D and scored for agreement with the rule; a sensitivity line that drops participants who needed
+more than two block-1 quiz attempts or logged help. Primary estimand D is computed exactly as in 0.1."""
+import sys,csv,json,math,hashlib
+from pathlib import Path
+from collections import Counter,defaultdict
+import numpy as np
+if not __debug__: sys.exit('Run without -O: validation uses assert.')
+root,out=map(Path,sys.argv[1:]);out.mkdir(exist_ok=True,parents=True)
+rng=np.random.default_rng(34019)
+A0=.54**2/.79;RULE={'F2':1/3,'R2':.1*(.5*.16*(.5-.2/3)+.5*.04*(.5-.8/3))/.01}  # indifference credits 0.3333 and 0.3933
+data=defaultdict(list);trials=[];audit=[];seen={};people=[]
+def save(name,lines):
+ if lines:
+  with (out/name).open('w',newline='') as f:
+   w=csv.DictWriter(f,fieldnames=list(lines[0]));w.writeheader();w.writerows(lines)
+def close(x,y):assert math.isclose(x,y,abs_tol=1e-9)
+def validate(t,d):
+ l,n=t['law'],t['n'];assert t['choice'] in ['X','Y'] and t['target'] in d['signs'][:n]
+ p={'F':[.2,.8],'R':[.2,.8],'A':[.5],'B':[.2,.8],'C':[.1,.5,.9]}[l][t['state']-1]
+ close(p,t['p']);close(t['q'],p+(.1 if l=='F' else .2*(1-p) if l=='R' else .05))
+ close(t['R'],.54**2/t['a']-.54)
+ assert [s[0] for s in t['seen']]==[d['land']]+d['signs'][:n]
+ ys=[s[2] for s in t['seen'][1:] if s[2] is not None]
+ close(t['suggestX'],(.54/(.54+t['R']))*(t['seen'][0][2] or 0))
+ close(t['suggestY'],sum(ys)/(1+len(ys)))
+ close(t['loss'],(t['X']-t['ex'])**2+(t['Y']-t['ey'])**2)
+def edited(t):
+ if 'editedX' in t:return bool(t['editedX'] or t['editedY'])
+ return abs(t['ex']-round(t['suggestX'],3))>5e-4 or abs(t['ey']-round(t['suggestY'],3))>5e-4
+for f in sorted(root.glob('*.json')):
+ raw=f.read_bytes();d=json.loads(raw);assert d['version'] in ('0.1','0.2'),f.name;m=d['module'];code=d['code']
+ audit.append(dict(file=f.name,module=m,code=code,status=d['status'],rows=len(d['rows']),quiz_errors=sum(not q['ok'] for q in d['quiz']),help=len(d.get('help',[])),note=''))
+ if d['status']!='complete':continue
+ h=hashlib.sha256(raw).hexdigest()
+ if (m,code) in seen:
+  if seen[m,code]==h:audit[-1]['note']='identical duplicate skipped';continue
+  raise SystemExit(f'Differing completed files for module {m} code {code}: resolve before analysis')
+ seen[m,code]=h
+ cells=defaultdict(list)
+ expected={'R32':['F2','R2'],'AB':['A2','A3','B2','B3'],'BC':['B2','B3','C2','C3']}[m]
+ assert sorted(d['order'])==expected
+ assert len(d['rows'])==((44 if d['version']=='0.1' else 52) if m=='R32' else 80 if m=='BC' else 68)
+ sc=[];pr=[]
+ for t in d['rows']:
+  validate(t,d)
+  k=t['law']+str(t['n']);assert k==d['order'][t['block']-1]
+  if t['practice']:continue
+  probe=m=='R32' and not math.isclose(t['a'],A0,abs_tol=1e-9)
+  trials.append(dict(module=m,code=code,cell=k,**{a:t[a] for a in ['block','round','a','target','left','choice','choice_ms','estimate_ms','p','q','loss','hidden']},edited=int(edited(t)),probe=int(probe)))
+  if probe:pr.append((k,t['a'],t['choice']));continue
+  sc.append(t)
+  cells[k].append((t['a'],int(t['choice']=='X')))
+ for k in expected:
+  assert len(cells[k])==(20 if m=='R32' else 18 if m=='BC' else 15)
+  if m!='R32':assert sorted(Counter(a for a,y in cells[k]).values())==([2]*9 if m=='BC' else [3]*5)
+ data[m].append((code,cells))
+ if m=='R32':
+  q1=[q for q in d['quiz'] if q['block']==1];q2=[q for q in d['quiz'] if q['block']==2]
+  F=np.mean([v for a,v in cells['F2']]);Rr=np.mean([v for a,v in cells['R2']])
+  b1=d['order'][0]
+  people.append(dict(code=code,order='-'.join(d['order']),F=F,R=Rr,delta=F-Rr,crosses=int(F>.5 and Rr<.5),
+   first_cell=b1,first_block_X=np.mean([v for a,v in cells[b1]]),
+   left_press=np.mean([int((t['choice']=='X')==bool(t['left'])) for t in sc]),
+   edit_rate=np.mean([edited(t) for t in sc]),quiz1_attempts=len(q1),quiz2_attempts=len(q2),
+   help=len(d.get('help',[])),median_choice_ms=float(np.median([t['choice_ms'] for t in sc])),
+   probes=len(pr),probe_rule_match=(np.mean([(c=='X')==(a>RULE[k]) for k,a,c in pr]) if pr else float('nan')),
+   probe_choices=' '.join(f'{k}@{a:.2f}:{c}' for k,a,c in sorted(pr))))
+save('audit.csv',audit);save('scored.csv',trials);save('r32_participants.csv',people)
+def boot(z,B=10000):return np.quantile(rng.choice(z,(B,len(z))).mean(1),[.025,.975])
+if 'R32' in data:
+ pairs=[]
+ for code,c in data['R32']:
+  x,y=[np.mean([v for a,v in c[k]]) for k in ['F2','R2']]
+  pairs.append(dict(code=code,F=x,R=y,delta=x-y))
+ save('paired.csv',pairs);z=np.array([x['delta'] for x in pairs])
+ print('R32 completed',len(z),'mean F-R',z.mean())
+ if len(z)>1:print('Participant percentile interval',boot(z))
+ P=people
+ print('Crossing 0.5 in the predicted direction (F>.5 and R<.5):',sum(p['crosses'] for p in P),'of',len(P))
+ for o in sorted(set(p['order'] for p in P)):
+  zz=np.array([p['delta'] for p in P if p['order']==o]);print(f'Order {o}: n={len(zz)} mean D={zz.mean():.3f}')
+ fF=[p['first_block_X'] for p in P if p['first_cell']=='F2'];fR=[p['first_block_X'] for p in P if p['first_cell']=='R2']
+ if fF and fR:print(f'First block only (between people): F n={len(fF)} mean X={np.mean(fF):.3f}; R n={len(fR)} mean X={np.mean(fR):.3f}; difference {np.mean(fF)-np.mean(fR):.3f}')
+ lp=np.array([p['left_press'] for p in P]);print(f'Left-button share: mean {lp.mean():.3f}, participants above 0.80 or below 0.20: {int(((lp>.8)|(lp<.2)).sum())}')
+ er=np.array([p['edit_rate'] for p in P]);print(f'Edited estimates: mean share {er.mean():.3f}, participants editing over half the rounds: {int((er>.5).sum())}')
+ pm=[p['probe_rule_match'] for p in P if p['probes']]
+ if pm:print(f'Probe rounds matching the rule: mean share {np.mean(pm):.3f}; participants matching all: {sum(x==1 for x in pm)} of {len(pm)}')
+ pc=defaultdict(list)
+ for t in trials:
+  if t['module']=='R32' and t['probe']:pc[t['cell'],t['a']].append(t['choice']=='X')
+ for (k,a),v in sorted(pc.items()):print(f'  probe {k} credit {a:.2f}: landmark share {np.mean(v):.3f} (n={len(v)}; rule says {"landmark" if a>RULE[k] else "sign"})')
+ keep=np.array([p['delta'] for p in P if p['quiz1_attempts']<=2 and p['help']==0])
+ print(f'Sensitivity (block-1 quiz passed within two attempts, no help logged): n={len(keep)}'+(f' mean D={keep.mean():.3f}' if len(keep) else ''))
+# Descriptive grouped logistic with half a success and half a failure per level (unchanged from 0.1).
+def bracket(rows):
+ a,y=np.array(rows).T
+ low=max(a[y==0],default=-np.inf);high=min(a[y==1],default=np.inf)
+ return low,high
+def fit(rows):
+ if bracket(rows)[0]<=bracket(rows)[1]:return np.nan
+ a,y=np.array(rows).T;u=np.unique(a)
+ X=np.column_stack((np.ones(len(u)),(u-.3)*10));b=np.zeros(2)
+ n=np.array([(a==x).sum()+1 for x in u]);hits=np.array([y[a==x].sum()+.5 for x in u])
+ for i in range(80):
+  p=1/(1+np.exp(-np.clip(X@b,-40,40)))
+  step=np.linalg.solve((X.T*(n*p*(1-p)))@X,X.T@(hits-n*p))
+  b+=step
+  if max(abs(step))<1e-9:break
+ else:return np.nan
+ if b[1]<=1e-8:return np.nan
+ t=.3-b[0]/(10*b[1])
+ return t if min(u)<=t<=max(u) else np.nan
+for m in ['AB','BC']:
+ if m not in data:continue
+ cells=sorted(data[m][0][1]);obs=[]
+ for k in cells:
+  r=[v for code,c in data[m] for v in c[k]];threshold=fit(r)
+  for a in sorted(set(x for x,y in r)):
+   z=[y for x,y in r if x==a]
+   obs.append(dict(cell=k,credit=a,n=len(z),fraction_X=np.mean(z),pooled_threshold=threshold,largest_sign_choice=bracket(r)[0],smallest_X_choice=bracket(r)[1]))
+ save(m+'_curves.csv',obs)
+ def delta(group):
+  t={k:fit([v for _,c in group for v in c[k]]) for k in cells}
+  other='A' if m=='AB' else 'C'
+  return (t['B3']-t[other+'3'])-(t['B2']-t[other+'2'])
+ g=data[m];print(m,len(g),'pooled threshold interaction',delta(g))
+ if len(g)>1 and np.isfinite(delta(g)):
+  b=np.array([delta([g[j] for j in rng.integers(len(g),size=len(g))]) for _ in range(1000)])
+  print('fraction estimable',np.isfinite(b).mean())
+  if np.isfinite(b).mean()>=.95:print('Exploratory interval from estimable resamples',np.nanquantile(b,[.025,.975]))
