@@ -1,0 +1,378 @@
+"""B26_theta_checks.py -- checks every derivation, table entry and worked number in
+B26 'Theta Oscillations as a Common Weighting Mechanism for Neural Shapley Computation'.
+Python 3 and NumPy only (fractions and itertools from the standard library).
+Exact rational arithmetic is used wherever the paper states a fraction; phase averages use
+composite Gauss-Legendre quadrature split at the kinks of the rectified gain.
+Run: python3 B26_theta_checks.py   (prints one line per check and a final count)."""
+import itertools, math
+from fractions import Fraction as Fr
+import numpy as np
+
+PASS = FAIL = 0
+def check(name, ok, detail=''):
+    global PASS, FAIL
+    ok = bool(ok); PASS += ok; FAIL += (not ok)
+    print(('PASS ' if ok else 'FAIL ') + name + (f'   [{detail}]' if detail else ''))
+def close(a, b, tol=1e-9): return abs(a - b) <= tol * max(1.0, abs(b))
+rng = np.random.default_rng(26)
+
+# ---------- helpers ----------
+def subsets(players):
+    for k in range(len(players) + 1):
+        for c in itertools.combinations(players, k): yield frozenset(c)
+def shapley_orders(n, v):
+    phi = [Fr(0)] * n; perms = list(itertools.permutations(range(n)))
+    for order in perms:
+        S = frozenset()
+        for i in order:
+            phi[i] += Fr(v(S | {i})) - Fr(v(S)); S = S | {i}
+    return [x / len(perms) for x in phi]
+def random_game(n, lo=-5, hi=6):
+    table = {S: int(rng.integers(lo, hi)) for S in subsets(range(n))}
+    return lambda S: table[frozenset(S)]
+def marginal_poly(n, v, i):
+    """Coefficients (low -> high) of F_i(p) = sum_S p^|S| (1-p)^(n-1-|S|) [v(S+i) - v(S)]."""
+    others = [j for j in range(n) if j != i]; coef = np.zeros(n)
+    for S in subsets(others):
+        k = len(S); d = v(S | {i}) - v(S)
+        base = np.polynomial.polynomial.polymul([0] * k + [1], np.polynomial.polynomial.polypow([1, -1], n - 1 - k))
+        coef[:len(base)] += d * base
+    return coef
+def polyval(c, p): return np.polynomial.polynomial.polyval(p, c)
+GL_X, GL_W = np.polynomial.legendre.leggauss(80)
+def integrate(f, a, b, pieces=40):
+    edges = np.linspace(a, b, pieces + 1); tot = 0.0
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        x = 0.5 * (hi - lo) * GL_X + 0.5 * (hi + lo); tot += 0.5 * (hi - lo) * np.sum(GL_W * f(x))
+    return tot
+def phase_avg(f, delta=0.0):
+    """(1/2pi) * integral over one cycle, split at the kinks theta = delta, delta + pi."""
+    cuts = sorted({0.0, 2 * np.pi, delta % np.pi, delta % np.pi + np.pi})
+    return sum(integrate(f, a, b) for a, b in zip(cuts[:-1], cuts[1:]) if b > a) / (2 * np.pi)
+p_of = lambda th: (1 - np.cos(th)) / 2
+g_of = lambda th, d=0.0: (np.pi / 2) * np.abs(np.sin(th - d))
+
+print('== Section 2, Table 1: weights for one focal cue among six ==')
+n = 6
+rows = [(k, math.comb(5, k), Fr(1, n * math.comb(5, k))) for k in range(6)]
+want = [(0, 1, Fr(1, 6)), (1, 5, Fr(1, 30)), (2, 10, Fr(1, 60)), (3, 10, Fr(1, 60)), (4, 5, Fr(1, 30)), (5, 1, Fr(1, 6))]
+check('Table 1 possible sets and weight per set', rows == want)
+check('Table 1 every level has mass 1/6', all(c * w == Fr(1, 6) for _, c, w in rows))
+check('Table 1 weights sum to one over all 32 backgrounds', sum(c * w for _, c, w in rows) == 1)
+ok = True
+for n_ in range(2, 7):
+    for _ in range(4):
+        v = random_game(n_); phi = shapley_orders(n_, v)
+        for i in range(n_):
+            others = [j for j in range(n_) if j != i]
+            M = [sum((Fr(v(S | {i}) - v(S)) for S in map(frozenset, itertools.combinations(others, k))), Fr(0)) / math.comb(n_ - 1, k) for k in range(n_)]
+            ok &= (sum(M) / n_ == phi[i])
+check('phi_i = mean over k of level means M_i(k), random games n = 2..6', ok)
+ok = True
+for n_ in range(1, 9):
+    perms = list(itertools.permutations(range(n_))) if n_ <= 7 else None
+    for k in range(n_):
+        ok &= Fr(math.factorial(k) * math.factorial(n_ - 1 - k), math.factorial(n_)) == Fr(1, n_ * math.comb(n_ - 1, k))
+check('weight 1/[n C(n-1,k)] = k!(n-1-k)!/n!, n = 1..8', ok)
+ok = True
+for n_ in range(2, 6):
+    perms = list(itertools.permutations(range(n_)))
+    cnt = {}
+    for o in perms:
+        pos = o.index(0); cnt[frozenset(o[:pos])] = cnt.get(frozenset(o[:pos]), 0) + 1
+    ok &= all(Fr(c, len(perms)) == Fr(1, n_ * math.comb(n_ - 1, len(S))) for S, c in cnt.items()) and len(cnt) == 2 ** (n_ - 1)
+check('random order: each predecessor set of size k has probability 1/[n C(n-1,k)]', ok)
+
+print('== Section 3: Owen integral and Proposition 1 ==')
+ok = True
+for n_ in range(1, 9):
+    for k in range(n_):
+        num = integrate(lambda p: p ** k * (1 - p) ** (n_ - 1 - k), 0, 1)
+        ok &= close(num, math.factorial(k) * math.factorial(n_ - 1 - k) / math.factorial(n_), 1e-12)
+check('Beta integral of p^k (1-p)^(n-1-k) = k!(n-1-k)!/n!, n = 1..8', ok)
+ok = True
+for n_ in range(2, 7):
+    v = random_game(n_); phi = shapley_orders(n_, v)
+    for i in range(n_):
+        c = marginal_poly(n_, v, i); ok &= close(integrate(lambda p: polyval(c, p), 0, 1), float(phi[i]), 1e-10)
+check('Owen: integral of F_i over [0,1] = Shapley value, random games n = 2..6', ok)
+check('mean gain (1/2pi) int (pi/2)|sin| = 1', close(phase_avg(lambda t: g_of(t)), 1.0, 1e-12))
+th = np.linspace(0, 2 * np.pi, 100001)
+check('|dp/dtheta| = |sin theta|/2 (finite difference)', np.max(np.abs(np.gradient(p_of(th), th) - np.sin(th) / 2)[1:-1]) < 1e-8)
+check('g = pi |dp/dtheta|', np.allclose(g_of(th), np.pi * np.abs(np.sin(th) / 2)))
+ok = True
+for n_ in range(2, 7):
+    v = random_game(n_); phi = shapley_orders(n_, v)
+    for i in range(n_):
+        c = marginal_poly(n_, v, i); ok &= close(phase_avg(lambda t: g_of(t) * polyval(c, p_of(t))), float(phi[i]), 1e-10)
+check('Prop 1: phase average of g F_i(p(theta)) = phi_i, random games n = 2..6', ok)
+F_nonpoly = [lambda p: np.sqrt(p), lambda p: np.exp(3 * p), lambda p: np.log1p(p) * np.cos(5 * p), lambda p: (p > 0.3).astype(float)]
+ok = all(close(phase_avg(lambda t, f=f: g_of(t) * f(p_of(t))), integrate(f, 0, 1, 400), 1e-6) for f in F_nonpoly[:3])
+t03 = math.acos(1 - 2 * 0.3)
+ok &= close((integrate(lambda t: g_of(t), t03, np.pi) + integrate(lambda t: g_of(t), np.pi, 2 * np.pi - t03)) / (2 * np.pi), 0.7, 1e-12)
+check('Prop 1 holds for non-polynomial and discontinuous integrable F', ok)
+pk = np.where(np.diff(np.sign(np.diff(g_of(th)))) < 0)[0] + 1
+check('gain peaks twice per cycle, at pi/2 and 3pi/2', len(pk) == 2 and np.allclose(th[pk], [np.pi / 2, 3 * np.pi / 2], atol=1e-3))
+rate = np.abs(np.gradient(p_of(th), th))
+check('gain maxima coincide with fastest change of recruitment', set(np.round(th[pk], 2)) == set(np.round(th[np.argsort(rate)[-2:]], 2)) or np.allclose(sorted(th[pk]), sorted(th[[np.argmax(rate[:50000]), 50000 + np.argmax(rate[50000:])]]), atol=1e-3))
+pp = np.where(np.diff(np.sign(np.diff(p_of(th)))) < 0)[0] + 1
+check('recruitment p(theta) peaks once per cycle (at pi)', len(pp) == 1 and close(th[pp[0]], np.pi, 1e-3))
+check('signed derivative sin(theta)/2 is cos shifted by a quarter cycle', np.allclose(np.sin(th), np.cos(th - np.pi / 2)))
+
+print('== Section 4: local credit signal ==')
+for pv in (Fr(1, 5), Fr(1, 2), Fr(7, 9)):
+    sel = (1 - pv) / (pv * (1 - pv)); omit = (0 - pv) / (pv * (1 - pv))
+    check(f'factor (Z-p)/[p(1-p)] is 1/p and -1/(1-p) at p = {pv}', sel == 1 / pv and omit == -1 / (1 - pv))
+def exact_EX(n_, v, i, pfun, gfun, b=0.0):
+    """Exact expectation of X_i over independent recruitment at each phase, then the phase average."""
+    others = [j for j in range(n_) if j != i]
+    def inner(t):
+        p = pfun(t); tot = np.zeros_like(t)
+        for S in subsets(others):
+            w = p ** len(S) * (1 - p) ** (n_ - 1 - len(S))
+            tot += w * (p * ((1 - p) * (v(S | {i}) - b)) + (1 - p) * ((0 - p) * (v(S) - b))) / (p * (1 - p))
+        return gfun(t) * tot
+    return phase_avg(inner)
+ok = True
+for n_ in (3, 4, 5):
+    v = random_game(n_); phi = shapley_orders(n_, v)
+    for i in range(n_):
+        ok &= close(exact_EX(n_, v, i, p_of, g_of, b=2.7), float(phi[i]), 1e-8)
+check('E[X_i] = phi_i exactly (any fixed baseline b), random games n = 3..5', ok)
+n_ = 4; v = random_game(n_); phi = shapley_orders(n_, v); T = 400000
+tt = rng.uniform(0, 2 * np.pi, T); P = p_of(tt); Z = rng.random((T, n_)) < P[:, None]
+vals = np.array([v(frozenset(np.nonzero(z)[0])) for z in Z], float) + rng.normal(0, 1, T)
+X = g_of(tt)[:, None] * (Z - P[:, None]) * (vals - 1.0)[:, None] / (P * (1 - P))[:, None]
+mc = X.mean(0); se = X.std(0) / np.sqrt(T)
+check('Monte Carlo: sample mean of X_i within 4 SE of phi_i (n = 4, noisy reader)', np.all(np.abs(mc - np.array(phi, float)) < 4 * se), f'max |z| = {np.max(np.abs(mc - np.array(phi, float)) / se):.2f}')
+
+print('== Proposition 2: arcsine density and second-moment bound ==')
+pg = np.linspace(1e-4, 1 - 1e-4, 2001); thg = np.arccos(1 - 2 * pg)
+q_from_phase = 2 * (1 / (2 * np.pi)) / (np.sin(thg) / 2)
+check('uniform phase induces q0(p) = 1/[pi sqrt(p(1-p))]', np.allclose(q_from_phase, 1 / (np.pi * np.sqrt(pg * (1 - pg)))))
+check('1/q0 equals the gain g at the same phase', np.allclose(1 / q_from_phase, g_of(thg)))
+tt2 = rng.uniform(0, 2 * np.pi, 2000000); hist, edges = np.histogram(p_of(tt2), bins=50, range=(0, 1), density=True)
+mids = 0.5 * (edges[1:] + edges[:-1]); cdf = lambda x: 2 / np.pi * np.arcsin(np.sqrt(x))
+expd = (cdf(edges[1:]) - cdf(edges[:-1])) * 50
+check('sampled p histogram matches the arcsine law bin by bin (within 3%)', np.max(np.abs(hist / expd - 1)) < 0.03, f'max rel dev {np.max(np.abs(hist / expd - 1)):.4f}')
+check('X reduces to pi (Z-p) R / sqrt(p(1-p))', np.allclose(g_of(thg) * 1 / (pg * (1 - pg)), np.pi / np.sqrt(pg * (1 - pg))))
+check('E[(Z-p)^2 | p] = p(1-p)', all(Fr(pv) * (1 - Fr(pv)) ** 2 + (1 - Fr(pv)) * Fr(pv) ** 2 == Fr(pv) * (1 - Fr(pv)) for pv in (Fr(1, 3), Fr(2, 7))))
+I_arcs = integrate(lambda p: 1 / np.sqrt(p * (1 - p)), 0, 1, 2000)
+check('int_0^1 dp / sqrt(p(1-p)) = pi (closed form 2 arcsin sqrt p)', close(2 * math.asin(1) - 0, math.pi) and abs(I_arcs - math.pi) < 2e-3, f'quadrature {I_arcs:.5f}')
+Bf = lambda a, b: math.gamma(a) * math.gamma(b) / math.gamma(a + b)
+vals = {(a, b): Bf(a, b) * Bf(1 - a, 1 - b) for a in (0.2, 0.35, 0.5, 0.65, 0.8) for b in (0.2, 0.35, 0.5, 0.65, 0.8)}
+check('Beta(a,b) designs: int 1/[q p(1-p)] = B(a,b) B(1-a,1-b) >= pi^2', all(x >= math.pi ** 2 - 1e-12 for x in vals.values()))
+check('equality exactly at a = b = 1/2 (the arcsine q0)', close(vals[(0.5, 0.5)], math.pi ** 2, 1e-12) and min(vals, key=vals.get) == (0.5, 0.5))
+check('uniform q = 1 gives an infinite bound (int 1/[p(1-p)] diverges)', integrate(lambda p: 1 / (p * (1 - p)), 1e-8, 1 - 1e-8, 4000) > 30)
+cs_ok = True
+for _ in range(200):
+    a, b = rng.uniform(0.05, 0.95, 2)
+    cs_ok &= Bf(a, b) * Bf(1 - a, 1 - b) >= math.pi ** 2 - 1e-9
+check('Cauchy-Schwarz bound holds for 200 random Beta designs', cs_ok)
+check('|R| = B attains the bound: E[X^2] = B^2 pi^2 for q0 (B = 1.7)', close(phase_avg(lambda t: g_of(t) ** 2 * 1.7 ** 2 / (p_of(t) * (1 - p_of(t)) + 1e-300)), 1.7 ** 2 * math.pi ** 2, 1e-9))
+
+print('== Section 5, Proposition 3 and Table 2 ==')
+gm = phase_avg(lambda t: g_of(t) * np.cos(t) ** 2); gs = phase_avg(lambda t: g_of(t) * np.sin(t) ** 2)
+gx = phase_avg(lambda t: g_of(t) * np.sin(t) * np.cos(t))
+check('gain-weighted mean of cos^2 u = 1/3', close(gm, 1 / 3, 1e-12)); check('gain-weighted mean of sin^2 u = 2/3', close(gs, 2 / 3, 1e-12))
+check('gain-weighted cross term sin u cos u = 0', abs(gx) < 1e-13)
+check('linear cosine cancels: E[g_delta cos theta] = 0 for all delta', all(abs(phase_avg(lambda t, d=d: g_of(t, d) * np.cos(t), d)) < 1e-12 for d in np.radians([0, 17, 45, 90, 133])))
+check('p^2 = (1 - 2cos + cos^2)/4', np.allclose(p_of(th) ** 2, (1 - 2 * np.cos(th) + np.cos(th) ** 2) / 4))
+ok1 = ok2 = ok3 = True
+for d in np.radians(np.arange(0, 361, 7.5)):
+    ok1 &= close(phase_avg(lambda t: g_of(t, d), d), 1.0, 1e-11)
+    ok2 &= close(phase_avg(lambda t: g_of(t, d) * p_of(t), d), 0.5, 1e-11)
+    ok3 &= close(phase_avg(lambda t: g_of(t, d) * p_of(t) ** 2, d), 1 / 3 + math.sin(d) ** 2 / 12, 1e-11)
+check('one-cue share stays 1 for every delta', ok1); check('two-cue share stays 1/2 for every delta', ok2)
+check('three-cue share = 1/3 + sin^2(delta)/12 for every delta', ok3)
+check('g_delta repeats after pi and p(theta+pi) = 1 - p(theta)', np.allclose(g_of(th + np.pi, 0.4), g_of(th, 0.4)) and np.allclose(p_of(th + np.pi), 1 - p_of(th)))
+share3 = lambda s2: Fr(1, 3) + s2 / 12
+table2 = {'Fixed p = 1/2': (1, Fr(1, 2), Fr(1, 4), Fr(3, 4)), 'Uniform phase, no gain': (1, Fr(1, 2), Fr(3, 8), Fr(9, 8)),
+          'Aligned gain': (1, Fr(1, 2), Fr(1, 3), 1), 'Gain shifted 45 deg': (1, Fr(1, 2), Fr(3, 8), Fr(9, 8)), 'Gain shifted 90 deg': (1, Fr(1, 2), Fr(5, 12), Fr(5, 4))}
+calc = {'Fixed p = 1/2': (1, Fr(1, 2), Fr(1, 4)), 'Uniform phase, no gain': (1, Fr(1, 2), Fr(math.comb(4, 2), 16)),
+        'Aligned gain': (1, Fr(1, 2), share3(Fr(0))), 'Gain shifted 45 deg': (1, Fr(1, 2), share3(Fr(1, 2))), 'Gain shifted 90 deg': (1, Fr(1, 2), share3(Fr(1)))}
+for k, row in table2.items():
+    check(f'Table 2 row "{k}": {row[0]}, {row[1]}, {row[2]}, total {row[3]}', calc[k] == row[:3] and 3 * row[2] == row[3])
+num = {'Fixed p = 1/2': [1, .5, .25], 'Uniform phase, no gain': [phase_avg(lambda t: p_of(t) ** r) for r in (0, 1, 2)],
+       'Aligned gain': [phase_avg(lambda t: g_of(t) * p_of(t) ** r) for r in (0, 1, 2)],
+       'Gain shifted 45 deg': [phase_avg(lambda t: g_of(t, np.pi / 4) * p_of(t) ** r, np.pi / 4) for r in (0, 1, 2)],
+       'Gain shifted 90 deg': [phase_avg(lambda t: g_of(t, np.pi / 2) * p_of(t) ** r, np.pi / 2) for r in (0, 1, 2)]}
+check('Table 2 confirmed independently by phase quadrature', all(np.allclose(num[k], [float(x) for x in table2[k][:3]]) for k in table2))
+check('quarter-cycle shift: 5/12 over 1/3 is a 25% relative increase', Fr(5, 12) / Fr(1, 3) == Fr(5, 4))
+check('arcsine second moment E[p^2] = 3/8 (no gain)', close(phase_avg(lambda t: p_of(t) ** 2), 3 / 8, 1e-12))
+check('three-cue share increases monotonically on 0..90 deg', np.all(np.diff([1 / 3 + math.sin(d) ** 2 / 12 for d in np.radians(np.linspace(0, 90, 91))]) > 0))
+# exact game: r necessary cues among n, marginal = p^(r-1)
+for r in (1, 2, 3):
+    nn = r + 2; v = lambda S, r=r: 1 if set(range(r)) <= set(S) else 0
+    check(f'conjunction game r = {r} (with 2 irrelevant cues): exact share 1/{r} and F = p^{r-1}',
+          shapley_orders(nn, v)[0] == Fr(1, r) and np.allclose(polyval(marginal_poly(nn, v, 0), pg), pg ** (r - 1)))
+
+print('== Section 6.1: sequential admission ==')
+vAB = lambda S: 1 if {0, 1} <= set(S) else 0
+orders = [(0, 1, 2), (1, 2, 0), (2, 0, 1)]
+cred = [Fr(0)] * 3; tele = True
+for o in orders:
+    S = frozenset(); tot = 0
+    for i in o:
+        d = vAB(S | {i}) - vAB(S); cred[i] += Fr(d, 3); tot += d; S = S | {i}
+    tele &= tot == vAB({0, 1, 2}) - vAB(set())
+check('ABC, BCA, CAB put each cue in each position once', all(sorted(o.index(i) for o in orders) == [0, 1, 2] for i in range(3)))
+check('changes telescope to v(N) - v(empty) on every sequence', tele)
+check('balanced positions give A 1/3, B 2/3, C 0', cred == [Fr(1, 3), Fr(2, 3), 0])
+check('Shapley gives A 1/2, B 1/2, C 0', shapley_orders(3, vAB) == [Fr(1, 2), Fr(1, 2), 0])
+check('B completes the pair in two of the three sequences', sum(1 for o in orders if max(o.index(0), o.index(1)) == o.index(1)) == 2)
+ok = True
+for n_ in range(2, 6):
+    v = random_game(n_); ok &= all(sum(Fr(v(frozenset(o[:k + 1])) - v(frozenset(o[:k]))) for k in range(n_)) == v(frozenset(range(n_))) - v(frozenset()) for o in itertools.permutations(range(n_)))
+check('telescoping on every order, random games n = 2..5', ok)
+
+print('== Section 6.2: fixed number of places ==')
+def Y(n_, v, i, k):
+    ins = [S for S in map(frozenset, itertools.combinations(range(n_), k)) if i in S]
+    outs = [S for S in map(frozenset, itertools.combinations(range(n_), k)) if i not in S]
+    return Fr(sum(v(S) for S in ins), len(ins)) - Fr(sum(v(S) for S in outs), len(outs))
+ok = True
+for n_ in range(2, 8):
+    for _ in range(3):
+        v = random_game(n_); phi = shapley_orders(n_, v) if n_ <= 6 else None
+        G = v(frozenset(range(n_))) - v(frozenset())
+        for i in range(n_):
+            rhs = Fr(G, n_) + sum(Y(n_, v, i, k) for k in range(1, n_)) / n_
+            if phi is None:
+                others = [j for j in range(n_) if j != i]
+                phi_i = sum(Fr(v(S | {i}) - v(S), n_ * math.comb(n_ - 1, len(S))) for S in subsets(others))
+            else: phi_i = phi[i]
+            ok &= rhs == phi_i
+check('identity phi_i = G/n + [Y_i(1)+...+Y_i(n-1)]/n, random games n = 2..7', ok)
+ok = True
+for n_ in (4, 5, 6):
+    v = random_game(n_); phi = shapley_orders(n_, v); G = v(frozenset(range(n_))) - v(frozenset())
+    q = rng.dirichlet(np.ones(n_ - 1)); q = [Fr(x).limit_denominator(10 ** 6) for x in q]; q[-1] = 1 - sum(q[:-1])
+    for i in range(n_):
+        E = Fr(G, n_)
+        for k in range(1, n_):
+            pk_ = Fr(k, n_); sets_k = list(map(frozenset, itertools.combinations(range(n_), k)))
+            E += q[k - 1] * sum(Fr(1, n_) / q[k - 1] * v(S) * ((1 if i in S else 0) - pk_) / (pk_ * (1 - pk_)) for S in sets_k) / len(sets_k)
+        ok &= E == phi[i]
+check('fixed-count estimator with factor 1/(n q_k), p = k/n, is unbiased for any q_k', ok)
+ok = True
+for n_ in (5, 8, 12):
+    for _ in range(3):
+        q = rng.dirichlet(np.ones(n_ - 1)); B = 1.3
+        exact = sum(q[k - 1] * (1 / (n_ * q[k - 1])) ** 2 * B ** 2 * (k / n_) * (1 - k / n_) / ((k / n_) * (1 - k / n_)) ** 2 for k in range(1, n_))
+        ok &= close(exact, B ** 2 * sum(1 / (q[k - 1] * k * (n_ - k)) for k in range(1, n_)), 1e-12)
+check('second moment with |R| = B equals B^2 sum 1/[q_k k(n-k)] (bound attained)', ok)
+ok = True
+for n_ in (3, 6, 10, 20):
+    ks = np.arange(1, n_); qstar = 1 / np.sqrt(ks * (n_ - ks)); qstar /= qstar.sum()
+    J = lambda q: np.sum(1 / (q * ks * (n_ - ks))); Jstar = J(qstar)
+    ok &= close(Jstar, np.sum(1 / np.sqrt(ks * (n_ - ks))) ** 2, 1e-12)
+    ok &= all(J(rng.dirichlet(np.ones(n_ - 1) * 2)) >= Jstar - 1e-12 for _ in range(500))
+    ok &= qstar[0] >= qstar[len(qstar) // 2] and (n_ < 4 or qstar[0] > qstar[len(qstar) // 2])
+check('q_k proportional to 1/sqrt(k(n-k)) minimises the bound and favours extreme sizes', ok)
+
+print('== Section 7.1 and Table 4: Gauss-Legendre in phase and radius ==')
+x3, w3 = np.polynomial.legendre.leggauss(3); P3 = (x3 + 1) / 2; W3 = w3 / 2
+phase = np.degrees(np.arccos(1 - 2 * P3)); rad = np.sqrt(P3)
+check('Table 4 recruitment p = 0.112702, 0.500000, 0.887298', np.allclose(P3, [0.112702, 0.5, 0.887298], atol=5e-7), str(np.round(P3, 6)))
+check('Table 4 ascending phases 39.23, 90.00, 140.77 deg', np.allclose(phase, [39.23, 90.0, 140.77], atol=5e-3), str(np.round(phase, 2)))
+check('Table 4 radii 0.335711, 0.707107, 0.941965', np.allclose(rad, [0.335711, 0.707107, 0.941965], atol=5e-7), str(np.round(rad, 6)))
+check('Table 4 weights 5/18, 4/9, 5/18 and sum one', np.allclose(W3, [5 / 18, 4 / 9, 5 / 18]) and close(W3.sum(), 1))
+check('p nodes are 1/2 -+ sqrt(15)/10', np.allclose(P3, [0.5 - math.sqrt(15) / 10, 0.5, 0.5 + math.sqrt(15) / 10]))
+check('r = sin(theta/2) gives the same radii on the rising half-cycle', np.allclose(np.sin(np.radians(phase) / 2), rad))
+xy = rng.uniform(-1, 1, (2000000, 2)); r2 = (xy ** 2).sum(1); r2 = r2[r2 < 1]
+check('uniform area on the unit disk makes r^2 uniform (P(r^2 < t) = t, Monte Carlo)', all(abs(np.mean(r2 < t) - t) < 2e-3 for t in (0.1, 0.5, 0.9)))
+check('three-point rule exact for p^m, m = 0..5', all(close(np.dot(W3, P3 ** m), 1 / (m + 1), 1e-13) for m in range(6)))
+check('three-point rule not exact for p^6', not close(np.dot(W3, P3 ** 6), 1 / 7, 1e-6), f'{np.dot(W3, P3 ** 6):.6f} vs {1 / 7:.6f}')
+def dividend_game(n_, max_order):
+    d = {T: (int(rng.integers(-4, 5)) if 1 <= len(T) <= max_order else 0) for T in subsets(range(n_))}
+    return lambda S: sum(val for T, val in d.items() if T <= frozenset(S))
+ok = True
+for _ in range(3):
+    v = dividend_game(8, 6); phi8 = None
+    for i in range(8):
+        c = marginal_poly(8, v, i); ok &= len(np.trim_zeros(np.round(c, 9), 'b')) <= 6
+        others = [j for j in range(8) if j != i]
+        phi_i = sum(Fr(v(S | {i}) - v(S), 8 * math.comb(7, len(S))) for S in subsets(others))
+        ok &= close(np.dot(W3, polyval(c, P3)), float(phi_i), 1e-9)
+check('games with interactions through order six (n = 8): degree <= 5, three Gauss points exact', ok)
+v7 = lambda S: 1 if set(range(7)) <= set(S) else 0
+check('an order-seven interaction breaks the three-point rule', not close(np.dot(W3, P3 ** 6), 1 / 7, 1e-6) and shapley_orders(7, v7)[0] == Fr(1, 7))
+dbl = np.dot(W3 * W3, P3 ** 2) / np.dot(W3, W3)
+check('trials allocated by weight AND weighted means double-count: F = p^2 gives 6/19 = 0.3158, not 1/3', close(dbl, 6 / 19, 1e-9) and close(np.dot(W3, P3 ** 2), 1 / 3, 1e-13), f'{dbl:.6f}')
+
+print('== Section 7.2: two-sensor Kalman example (B23) ==')
+from fractions import Fraction
+def inv2(M):
+    a, b, c, d = M[0][0], M[0][1], M[1][0], M[1][1]; det = a * d - b * c
+    return [[d / det, -b / det], [-c / det, a / det]]
+nu = [Fr(0), Fr(1)]; Sfull = [[Fr(2), Fr(1)], [Fr(1), Fr(2)]]
+check('innovation covariance diag 2, off-diagonal 1', Sfull == [[2, 1], [1, 2]])
+def scores(C):
+    if not C: return Fr(0), Fr(0)
+    if len(C) == 1: s = nu[C[0]]; return s * s / 2, s / 2
+    Si = inv2(Sfull); mm = sum(nu[a] * Si[a][b] * nu[b] for a in range(2) for b in range(2)); cc = sum(Si[a][b] * nu[b] for a in range(2) for b in range(2))
+    return mm, cc
+check('sensor 1 alone: mismatch 0, correction 0', scores([0]) == (0, 0)); check('sensor 2 alone: mismatch 1/2, correction 1/2', scores([1]) == (Fr(1, 2), Fr(1, 2)))
+check('both sensors: mismatch 2/3, correction 1/3', scores([0, 1]) == (Fr(2, 3), Fr(1, 3)))
+m1 = (scores([0])[0] + scores([0, 1])[0] - scores([1])[0]) / 2; c1 = (scores([0])[1] + scores([0, 1])[1] - scores([1])[1]) / 2
+check('sensor 1 credit: mismatch +1/12, correction -1/12 (matches B23 and B24 Table 4)', m1 == Fr(1, 12) and c1 == Fr(-1, 12))
+check('sensor 2 credit: mismatch 7/12, correction 5/12 (efficiency)', scores([0, 1])[0] - m1 == Fr(7, 12) and scores([0, 1])[1] - c1 == Fr(5, 12))
+P0 = 1.0; H = np.ones((2, 1)); Rn = np.eye(2); Sm = H @ H.T * P0 + Rn; K = P0 * H.T @ np.linalg.inv(Sm)
+check('matrix Kalman gain gives correction 1/3 and mismatch 2/3', close((K @ np.array([0., 1.]))[0], 1 / 3) and close(np.array([0., 1.]) @ np.linalg.inv(Sm) @ np.array([0., 1.]), 2 / 3))
+
+print('== Section 7.3: two players ==')
+ok = True
+for _ in range(20):
+    v = random_game(2); c = marginal_poly(2, v, 0); ok &= len(c) == 2
+    for d in np.radians([0, 30, 90]):
+        ok &= close(phase_avg(lambda t: g_of(t, d) * polyval(c, p_of(t)), d), float(shapley_orders(2, v)[0]), 1e-10)
+check('every two-player marginal is affine in p and the displaced gain leaves its credit unchanged', ok)
+
+print('== Section 9.3 and Figure 3: B24 six-memory game ==')
+dk = [0, 0, 4, -6, 4, 0, 0]
+v6 = lambda S: 10 * len(S) + dk[len(S)] * ((0 in S) - (1 in S))
+phi6 = shapley_orders(6, v6)
+check('B24 game: Shapley 10.4 for A, 9.6 for B, 10 for others (gap 0.8)', phi6 == [Fr(52, 5), Fr(48, 5)] + [Fr(10)] * 4)
+diff = marginal_poly(6, v6, 0) - marginal_poly(6, v6, 1)
+target = np.polynomial.polynomial.polysub(32 * np.array([0, 1, -1]), 136 * np.polynomial.polynomial.polypow([0, 1, -1], 2))
+check('F_A - F_B = 32u - 136u^2 with u = p(1-p)', np.allclose(np.pad(diff, (0, 7 - len(diff))), np.pad(target, (0, 7 - len(target)))))
+check('uniform integral 32/6 - 136/30 = 0.8', Fr(32, 6) - Fr(136, 30) == Fr(4, 5))
+gap = lambda d: phase_avg(lambda t: g_of(t, d) * (32 * p_of(t) * (1 - p_of(t)) - 136 * (p_of(t) * (1 - p_of(t))) ** 2), d)
+closed = lambda d: 0.8 - 0.4 * math.sin(d) ** 2 + 17 / 30 * math.sin(d) ** 4
+check('aligned gain recovers 0.8', close(gap(0.0), 0.8, 1e-11))
+check('Figure 3: 0.7354 at 30 deg', round(gap(math.radians(30)), 4) == 0.7354, f'{gap(math.radians(30)):.6f} = 353/480')
+check('Figure 3: 0.9667 at 90 deg (exactly 29/30)', round(gap(math.radians(90)), 4) == 0.9667 and close(gap(math.pi / 2), 29 / 30, 1e-11))
+check('Figure 3: no-gain control 0.8125 (exactly 13/16)', close(phase_avg(lambda t: 32 * p_of(t) * (1 - p_of(t)) - 136 * (p_of(t) * (1 - p_of(t))) ** 2), 13 / 16, 1e-11))
+check('closed form gap(delta) = 4/5 - (2/5) sin^2 + (17/30) sin^4 on 0..180 deg', all(close(gap(d), closed(d), 1e-10) for d in np.radians(np.arange(0, 181, 5))))
+dmin = math.asin(math.sqrt(6 / 17))
+check('gap is lowest at sin^2(delta) = 6/17 (delta = 36.4 deg), value 62/85 = 0.7294', close(closed(dmin), 62 / 85, 1e-12) and all(closed(d) >= 62 / 85 - 1e-12 for d in np.radians(np.linspace(0, 90, 901))), f'{math.degrees(dmin):.2f} deg')
+check('gap returns to 0.8 at sin^2(delta) = 12/17 (delta = 57.1 deg)', close(closed(math.asin(math.sqrt(12 / 17))), 0.8, 1e-12), f'{math.degrees(math.asin(math.sqrt(12 / 17))):.2f} deg')
+check('gap is nonmonotone on 0..90 deg', np.any(np.diff([closed(d) for d in np.radians(np.linspace(0, 90, 91))]) < 0) and np.any(np.diff([closed(d) for d in np.radians(np.linspace(0, 90, 91))]) > 0))
+
+check('45 deg shift and no gain agree in the three-cue task (3/8) but not in the six-memory task (89/120 vs 13/16)',
+      close(1 / 3 + 0.5 / 12, 3 / 8) and close(gap(math.pi / 4), 89 / 120, 1e-11) and not close(89 / 120, 13 / 16))
+
+print('== Section 10.1: endpoint noise ==')
+small = np.array([1e-1, 1e-2, 1e-3, 1e-4])
+check('p ~ theta^2/4 near the minimum', np.allclose(p_of(small) / (small ** 2 / 4), 1, atol=3e-3))
+ratio0 = g_of(small) ** 2 / (p_of(small) * (1 - p_of(small)))
+check('aligned gain: g^2 / [p(1-p)] = pi^2 at every phase', np.allclose(ratio0, math.pi ** 2) and np.allclose((lambda tt: g_of(tt) ** 2 / (p_of(tt) * (1 - p_of(tt))))(th[(np.abs(np.sin(th)) > 1e-3)]), math.pi ** 2, rtol=1e-6))
+d = math.radians(30); tiny = np.array([1e-3, 1e-4, 1e-5]); ratio = g_of(tiny, d) ** 2 / (p_of(tiny) * (1 - p_of(tiny)))
+check('shifted gain: ratio grows like 1/theta^2 (theta^2 * ratio -> pi^2 sin^2(delta))', np.allclose(tiny ** 2 * ratio, math.pi ** 2 * math.sin(d) ** 2, rtol=5e-3))
+trunc = [phase_avg(lambda t: np.where((t > e) & (t < 2 * np.pi - e) & (np.abs(t - np.pi) > e), g_of(t, d) ** 2 / (p_of(t) * (1 - p_of(t)) + 1e-300), 0.0), d) for e in (1e-2, 1e-3)]
+check('truncated second moment grows about tenfold when the cutoff shrinks tenfold (divergence)', trunc[1] / trunc[0] > 8, f'{trunc[0]:.1f} -> {trunc[1]:.1f}')
+
+print('== Section 10.2: measured waveform ==')
+h = lambda t: (1 + 0.6 * np.cos(t - 0.7)) / (2 * np.pi)
+def q_induced(p):
+    t1 = np.arccos(1 - 2 * p); t2 = 2 * np.pi - t1; der = np.sqrt(p * (1 - p))
+    return h(t1) / der + h(t2) / der
+pts = np.linspace(0.01, 0.99, 99); cdf_num = [integrate(lambda t: h(t) * ((p_of(t)) < x), 0, 2 * np.pi, 400) for x in (0.25, 0.6)]
+cdf_q = [integrate(q_induced, 1e-9, x, 400) for x in (0.25, 0.6)]
+check('q(p) = sum over branches of h(theta)/|p\'(theta)| matches the induced distribution', np.allclose(cdf_num, cdf_q, atol=2e-3), f'{np.round(cdf_num, 4)} vs {np.round(cdf_q, 4)}')
+v = random_game(4); c = marginal_poly(4, v, 0); phi4 = float(shapley_orders(4, v)[0])
+est = integrate(lambda t: h(t) * polyval(c, p_of(t)) / q_induced(p_of(t)), 1e-7, 2 * np.pi - 1e-7, 400)
+check('weighting by 1/q(p) recovers phi_i under a non-uniform event density', close(est, phi4, 1e-4), f'{est:.6f} vs {phi4:.6f}')
+
+print(f'\n{PASS} checks passed, {FAIL} failed')

@@ -1,0 +1,236 @@
+"""B29 V2 extra checks (separate from the author's B29_PSK_checks.py, which is kept unchanged).
+Every coalition value is computed from covariance matrices (no closed form from the paper is reused as input).
+Python 3 + NumPy, exact fractions where the paper gives fractions. Prints one line per check and 'N checks, all pass'."""
+from fractions import Fraction as Q
+from itertools import combinations, permutations
+from math import factorial, comb, sqrt
+import os, subprocess, sys
+import numpy as np
+N_OK = 0
+def ok(cond, msg):
+    global N_OK
+    assert cond, msg
+    N_OK += 1
+    print(f'{N_OK:3d} ok  {msg}')
+HERE = os.path.dirname(os.path.abspath(__file__))
+rng = np.random.default_rng(29)
+
+# ---------- exact Gaussian model of Sections 6-8 ----------
+def post_var_diag(prior, precisions):
+    """Exact posterior variance of one coordinate: 1/(1/prior + sum of measurement precisions)."""
+    return 1 / (1 / prior + sum(precisions, Q(0)))
+def P_of_r(r):
+    return Q(1) if r is None else post_var_diag(Q(1), [1 / r])
+def value(S, r, m, background=()):
+    """Trace reduction of the 2x2 posterior covariance (W = I) relative to the background-only state."""
+    P = P_of_r(r)
+    def tr(T):
+        T = set(T) | set(background)
+        vx = post_var_diag(P, [Q(4)] * ('A' in T))
+        vy = post_var_diag(Q(1), [Q(1)] * len([t for t in T if t != 'A']))
+        return vx + vy
+    return tr(()) - tr(S)
+def shapley(players, v):
+    n = len(players); out = {}
+    for i in players:
+        others = [j for j in players if j != i]; s = Q(0)
+        for k in range(n):
+            for c in combinations(others, k):
+                s += Q(factorial(k) * factorial(n - 1 - k), factorial(n)) * (v(set(c) | {i}) - v(set(c)))
+        out[i] = s
+    return out
+def shapley_orders(players, v):
+    out = {i: Q(0) for i in players}; n = factorial(len(players))
+    for order in permutations(players):
+        s = set()
+        for i in order:
+            old = v(s); s.add(i); out[i] += (v(s) - old) / n
+    return out
+def banzhaf(players, v):
+    out = {}
+    for i in players:
+        others = [j for j in players if j != i]
+        out[i] = sum((v(set(c) | {i}) - v(set(c)) for k in range(len(others) + 1) for c in combinations(others, k)), Q(0)) / 2 ** len(others)
+    return out
+def players(m): return ['A'] + ['Y%d' % j for j in range(1, m + 1)]
+
+# ---------- Section 0: the author's script ----------
+out = subprocess.run([sys.executable, '-I', os.path.join(HERE, '..', '..', 'B29_PSK_checks.py')], capture_output=True, text=True, cwd='/tmp')
+ok(out.returncode == 0 and out.stdout.strip().endswith('RTS/batch and innovation checks complete'), "author's script runs to completion, all its assertions pass")
+lines = [l.split()[5:] for l in out.stdout.splitlines() if l.startswith('m r A B')]
+ok(len(lines) == 15, "author's script prints 15 rows (m = 1, 2, 3 by five later-evidence conditions)")
+want = {('2', 'None'): ('4/5', '1/3'), ('2', '3/2'): ('36/85', '1/3'), ('2', '1'): ('1/3', '1/3'), ('2', '2/3'): ('16/65', '1/3'), ('2', '1/4'): ('4/45', '1/3')}
+ok(all(tuple(l[2:4]) == want[(l[0], l[1])] for l in lines if l[0] == '2'), "author's script m = 2 rows equal Table 3 (A and B credits)")
+ok(any(l[:2] == ['3', '2/3'] and l[2:] == ['16/65', '1/4', '11/48'] for l in lines), "author's script m = 3, r = 2/3 row equals Table 4 (16/65, 1/4, 11/48)")
+
+# ---------- Section 4: Kalman and RTS ----------
+for trial in range(20):
+    n, p = 3, 2
+    A = rng.normal(size=(n, n)) * 0.6; H = rng.normal(size=(p, n))
+    M = rng.normal(size=(n, n)); Pm = M @ M.T + 0.2 * np.eye(n)
+    N = rng.normal(size=(p, p)); R = N @ N.T + 0.2 * np.eye(p)
+    S = H @ Pm @ H.T + R; K = Pm @ H.T @ np.linalg.inv(S)
+    Pp = Pm - K @ S @ K.T
+    assert np.allclose(Pp, np.linalg.inv(np.linalg.inv(Pm) + H.T @ np.linalg.inv(R) @ H))
+    assert np.allclose(K @ S, Pm @ H.T)
+    assert np.allclose(Pp, (np.eye(n) - K @ H) @ Pm)
+ok(True, '§4.2: P+ = P- - K S K^T equals the information-form posterior and (I - KH)P-, and K S = P- H^T (20 random systems)')
+def rts_vs_batch(T, n, p, seed):
+    g = np.random.default_rng(seed)
+    A = g.normal(size=(n, n)) * 0.7; H = g.normal(size=(p, n))
+    Q0 = np.eye(n) * 0.3; R = np.eye(p) * 0.5; P0 = np.eye(n)
+    ys = [g.normal(size=p) for _ in range(T)]
+    # forward filter
+    mus_p, Ps_p, mus_f, Ps_f = [], [], [], []
+    mu, P = np.zeros(n), P0
+    for t in range(T):
+        if t > 0: mu, P = A @ mu, A @ P @ A.T + Q0
+        mus_p.append(mu); Ps_p.append(P)
+        S = H @ P @ H.T + R; K = P @ H.T @ np.linalg.inv(S)
+        mu = mu + K @ (ys[t] - H @ mu); P = P - K @ S @ K.T
+        mus_f.append(mu); Ps_f.append(P)
+    ms, Pss = [None] * T, [None] * T
+    ms[-1], Pss[-1] = mus_f[-1], Ps_f[-1]
+    for t in range(T - 2, -1, -1):
+        J = Ps_f[t] @ A.T @ np.linalg.inv(Ps_p[t + 1])
+        ms[t] = mus_f[t] + J @ (ms[t + 1] - mus_p[t + 1]); Pss[t] = Ps_f[t] + J @ (Pss[t + 1] - Ps_p[t + 1]) @ J.T
+    # batch: joint Gaussian of states and observations
+    Sx = np.zeros((T * n, T * n)); Phi = [np.eye(n)]
+    for t in range(1, T): Phi.append(A @ Phi[-1])
+    for i in range(T):
+        for j in range(T):
+            c = np.zeros((n, n))
+            for k in range(min(i, j) + 1):
+                base = P0 if k == 0 else Q0
+                c += np.linalg.matrix_power(A, i - k) @ base @ np.linalg.matrix_power(A, j - k).T
+            Sx[i*n:(i+1)*n, j*n:(j+1)*n] = c
+    Hb = np.kron(np.eye(T), H); Rb = np.kron(np.eye(T), R)
+    Syy = Hb @ Sx @ Hb.T + Rb; Sxy = Sx @ Hb.T; y = np.concatenate(ys)
+    mb = Sxy @ np.linalg.solve(Syy, y); Pb = Sx - Sxy @ np.linalg.solve(Syy, Sxy.T)
+    return all(np.allclose(ms[t], mb[t*n:(t+1)*n]) and np.allclose(Pss[t], Pb[t*n:(t+1)*n, t*n:(t+1)*n]) for t in range(T))
+ok(all(rts_vs_batch(5, 2, 2, s) for s in range(10)), '§4.3: RTS backward recursion equals direct conditioning of the joint Gaussian on all observations (10 random 5-step systems)')
+
+# ---------- Section 5.2: conditional increment ----------
+for trial in range(30):
+    n = 4
+    M = rng.normal(size=(n, n)); Px = M @ M.T + 0.1 * np.eye(n)
+    h = rng.normal(size=n); noise = rng.uniform(0.2, 2)
+    B = rng.normal(size=(n, n)); W = B @ B.T
+    c = Px @ h; s = h @ Px @ h + noise
+    Pnew = Px - np.outer(c, c) / s
+    direct = np.linalg.inv(np.linalg.inv(Px) + np.outer(h, h) / noise)
+    assert np.allclose(Pnew, direct)
+    d = np.trace(W @ (Px - Pnew)); assert np.isclose(d, c @ W @ c / s) and d >= -1e-12
+ok(True, '§5.2: adding a scalar cue subtracts c c^T/s, so Delta = c^T W c / s >= 0 (30 random cases, W positive semidefinite)')
+ok(all(sum(shapley(players(m), lambda S, r=r, m=m: value(S, r, m)).values()) == value(set(players(m)), r, m)
+       for m in (1, 2, 3) for r in (None, Q(3, 2), Q(1), Q(2, 3), Q(1, 4))), '§5.3: shares sum to v(N) in all 15 games')
+ok(all(shapley(players(m), lambda S, r=r, m=m: value(S, r, m)) == shapley_orders(players(m), lambda S, r=r, m=m: value(S, r, m))
+       for m in (1, 2, 3) for r in (None, Q(2, 3))), 'Shapley by subset weights equals the average over all orderings')
+
+# ---------- Section 6: Proposition 1 ----------
+ok(all(P_of_r(r) == r / (1 + r) for r in (Q(3, 2), Q(1), Q(2, 3), Q(1, 4), Q(5))), '§6: a record with noise r alone leaves P = r/(1 + r)')
+for q, R in ((Q(1, 6), Q(1, 2)), (Q(1, 3), Q(1, 5))):
+    # earlier X ~ N(0,1); X' = X + w (var q); z = X' + e (var R). Posterior variance of X given z
+    var_x, cov, var_z = Q(1), Q(1), 1 + q + R
+    assert var_x - cov * cov / var_z == P_of_r(q + R)
+ok(True, '§6: displacement q then noise R acts as one measurement with r = q + R (unit transition; q = 1/6, R = 1/2 and q = 1/3, R = 1/5)')
+for P in (Q(1), Q(3, 5), Q(1, 2), Q(2, 5), Q(1, 5), Q(7, 9)):
+    assert post_var_diag(P, [Q(4)]) == P / (1 + 4 * P) and P - P / (1 + 4 * P) == P * P / (P + Q(1, 4))
+ok(True, '§6: A reduces P to P/(1 + 4P), a gain of P^2/(P + 1/4)')
+ok(all(shapley(players(m), lambda S, m=m: value(S, Q(2, 3), m))['Y1'] == Q(1, m + 1) for m in range(1, 6)), '§6: each Y cue receives 1/(m + 1) for m = 1..5')
+ok(Q(3) * Q(1, 2) ** 2 - Q(1, 2) - Q(1, 4) == 0 and (1 - 2) / 6 < 0, '§6: 3P^2 - P - 1/4 = 0 has positive root P = 1/2 (other root -1/6)')
+Ps = np.linspace(1e-4, 1, 2001); fA = Ps ** 2 / (Ps + 0.25)
+ok(np.all(np.diff(fA) > 0), '§6: the A share increases strictly with P on (0, 1]')
+cross = {1: (1 + sqrt(3)) / 4, 2: 0.5, 3: (1 + sqrt(5)) / 8}
+ok(all(abs(cross[m] ** 2 / (cross[m] + 0.25) - 1 / (m + 1)) < 1e-12 for m in cross), 'Figure 1: crossovers at P = 0.683 (m = 1), 0.5 (m = 2), 0.405 (m = 3)')
+ok(P_of_r(Q(1)) == Q(1, 2), 'abstract: crossover r = 1 leaves half the original unit variance')
+
+# ---------- Section 7: Tables 3 and 4 ----------
+T3 = [(None, Q(1), Q(4, 5), 'A'), (Q(3, 2), Q(3, 5), Q(36, 85), 'A'), (Q(1), Q(1, 2), Q(1, 3), 'Tie'), (Q(2, 3), Q(2, 5), Q(16, 65), 'B'), (Q(1, 4), Q(1, 5), Q(4, 45), 'B')]
+for r, P, a, pri in T3:
+    sh = shapley(players(2), lambda S, r=r: value(S, r, 2))
+    got = 'A' if sh['A'] > sh['Y1'] else ('Tie' if sh['A'] == sh['Y1'] else 'B')
+    assert P_of_r(r) == P and sh['A'] == a and sh['Y1'] == sh['Y2'] == Q(1, 3) and got == pri
+ok(True, 'Table 3: all 25 entries (P, A credit, B = C credit 1/3, priority) from the covariance model')
+ok(all(banzhaf(players(m), lambda S, r=r, m=m: value(S, r, m)) == shapley(players(m), lambda S, r=r, m=m: value(S, r, m))
+       for m in (1, 2) for r in (None, Q(3, 2), Q(1), Q(2, 3), Q(1, 4))), '§7.1: half-rate sampling equals Shapley for every cue with one or two Y cues (all five r)')
+v3 = lambda S: value(S, Q(2, 3), 3)
+inc = [v3({'Y1'} | set(['Y2', 'Y3'][:k])) - v3(set(['Y2', 'Y3'][:k])) for k in range(3)]
+ok(inc == [Q(1, 2), Q(1, 6), Q(1, 12)], '§7.2: a Y cue adds 1/2, 1/6, 1/12 with 0, 1, 2 other Y cues present')
+ok(sum(inc) / 3 == Q(1, 4) and inc[0] / 4 + inc[1] / 2 + inc[2] / 4 == Q(11, 48), '§7.2: equal weights give 1/4; weights 1/4, 1/2, 1/4 give 11/48')
+sh3, bz3 = shapley(players(3), v3), banzhaf(players(3), v3)
+iso = {i: v3({i}) for i in players(3)}; rem = {i: v3(set(players(3))) - v3(set(players(3)) - {i}) for i in players(3)}
+ok(sh3['A'] == bz3['A'] == iso['A'] == rem['A'] == Q(16, 65), 'Table 4: A receives 16/65 under all four rules (additive in X)')
+ok((sh3['Y1'], bz3['Y1'], iso['Y1'], rem['Y1']) == (Q(1, 4), Q(11, 48), Q(1, 2), Q(1, 12)), 'Table 4: each Y cue 1/4, 11/48, 1/2, 1/12')
+ok(sh3['Y1'] > sh3['A'] and bz3['A'] > bz3['Y1'] and iso['Y1'] > iso['A'] and rem['A'] > rem['Y1'], 'Table 4: priorities Y, A, Y, A')
+ok(sh3['Y1'] - sh3['A'] == Q(1, 260), '§7.3: Shapley margin 1/4 - 16/65 = 1/260')
+tot = sum(bz3.values()); norm = {i: bz3[i] * value(set(players(3)), Q(2, 3), 3) / tot for i in bz3}
+ok(norm['A'] > norm['Y1'], 'Table 4 caption: normalised Banzhaf (rescaled to v(N)) keeps A ahead')
+ok(all(value({'Y1'}, Q(2, 3), m) == Q(1, 2) for m in range(1, 6)), '§7.3: isolated value of a Y cue stays 1/2 whatever the group size')
+
+# ---------- Figure 2 ----------
+fig2 = {m: (shapley(players(m), lambda S, m=m: value(S, Q(2, 3), m))['Y1'], banzhaf(players(m), lambda S, m=m: value(S, Q(2, 3), m))['Y1'],
+            value(set(players(m)), Q(2, 3), m) - value(set(players(m)) - {'Y1'}, Q(2, 3), m)) for m in range(1, 6)}
+ok(all(fig2[m][1] == sum(Q(comb(m - 1, k), 2 ** (m - 1)) * Q(1, (k + 1) * (k + 2)) for k in range(m)) and fig2[m][2] == Q(1, m * (m + 1)) for m in fig2),
+   'Figure 2: half-rate = E[1/((k+1)(k+2))], k ~ Bin(m-1, 1/2); removal = 1/(m(m+1)) for m = 1..5')
+ok(fig2[1][0] == fig2[1][1] and fig2[2][0] == fig2[2][1] and all(fig2[m][0] != fig2[m][1] for m in (3, 4, 5)), 'Figure 2: half-rate agrees with Shapley only for one and two Y cues')
+open(os.path.join(HERE, 'fig2_values.txt'), 'w').write('\n'.join(f'{m} {float(a)} {float(b)} {float(c)}' for m, (a, b, c) in fig2.items()))
+
+# ---------- Section 8.2 ----------
+yp = ['Y1', 'Y2']
+bg = shapley(yp, lambda S: value(S, Q(2, 3), 3, background=('Y3',)))
+ok(post_var_diag(Q(1), [Q(1)]) == Q(1, 2) and post_var_diag(Q(1), [Q(1)] * 3) == Q(1, 4) and bg == {'Y1': Q(1, 8), 'Y2': Q(1, 8)},
+   '§8.2: with one Y cue in the background the other two reduce 1/2 to 1/4 and receive 1/8 each')
+dl = shapley(yp, lambda S: value(S, Q(2, 3), 2))
+ok(dl == {'Y1': Q(1, 3), 'Y2': Q(1, 3)} and value(set(yp), Q(2, 3), 2) == Q(2, 3), '§8.2: deleting it leaves two cues sharing 2/3, 1/3 each')
+# B28 contraction on the Y game: dividends 1/2, -1/3, 1/4; c'(R) = c(R) + c(R u {K})
+c1, c2, c3 = Q(1, 2), Q(2, 3) - 1, Q(3, 4) - 3 * Q(1, 2) - 3 * (Q(2, 3) - 1)
+ok((c2, c3) == (Q(-1, 3), Q(1, 4)) and (c1 + c2) + (c2 + c3) / 2 == Q(1, 8), "§8.2: B28's contraction (dividends 1/2, -1/3, 1/4) gives the same 1/8")
+
+# ---------- Section 9.2: the B23 two-channel example from matrices ----------
+Pm, H, R = Q(1), [Q(1), Q(1)], [[Q(1), Q(0)], [Q(0), Q(1)]]
+nu = [Q(0), Q(1)]
+S = [[H[i] * Pm * H[j] + R[i][j] for j in range(2)] for i in range(2)]
+ok(S == [[2, 1], [1, 2]], '§9.2: innovation covariance has diagonal 2 and off-diagonal 1')
+def sub_inv(idx):
+    if len(idx) == 1: return [[1 / S[idx[0]][idx[0]]]]
+    a, b, c, d = S[0][0], S[0][1], S[1][0], S[1][1]; det = a * d - b * c
+    return [[d / det, -b / det], [-c / det, a / det]]
+def surprise(C):
+    C = sorted(C)
+    if not C: return Q(0)
+    Si = sub_inv(C); return sum(nu[C[i]] * Si[i][j] * nu[C[j]] for i in range(len(C)) for j in range(len(C)))
+def correction(C):
+    C = sorted(C)
+    if not C: return Q(0)
+    Si = sub_inv(C); return sum(Pm * H[C[i]] * Si[i][j] * nu[C[j]] for i in range(len(C)) for j in range(len(C)))
+def varred(C):
+    return Pm - 1 / (1 / Pm + sum((H[i] ** 2 / R[i][i] for i in C), Q(0)))
+ok((surprise([0]), surprise([1]), surprise([0, 1])) == (0, Q(1, 2), Q(2, 3)), '§9.2: squared standardised mismatch: singletons 0 and 1/2, together 2/3')
+ok((correction([0]), correction([1]), correction([0, 1])) == (0, Q(1, 2), Q(1, 3)), '§9.2: signed correction: singletons 0 and 1/2, together 1/3')
+shs = shapley([0, 1], lambda C: surprise(C)); shc = shapley([0, 1], lambda C: correction(C)); shv = shapley([0, 1], lambda C: varred(C))
+ok(shs == {0: Q(1, 12), 1: Q(7, 12)} and shc == {0: Q(-1, 12), 1: Q(5, 12)}, '§9.2: channel 1 gets +1/12 (mismatch) and -1/12 (correction); channel 2 gets 7/12 and 5/12, as in B23 V2 Table 2, row (0, 1)')
+ok(shv == {0: Q(1, 3), 1: Q(1, 3)}, '§9.2: variance-reduction game gives +1/3 to each channel')
+
+# ---------- Section 9.3: the dynamic check with a general RTS step ----------
+q, Rl = Q(1, 6), Q(1, 2)
+ok(q + Rl == Q(2, 3), '§9.3: q = 1/6 and R = 1/2 give r = 2/3, the value of Table 4')
+n = 0
+for y in (-1, 0, 1):
+    for z in (-2, 0, 2):
+        for useA in (0, 1):
+            P1 = 1 / (1 + 4 * useA); mu1 = 4 * useA * y * P1          # filtered earlier state
+            mup, Pp = mu1, P1 + float(q)                                # predicted later state (A = 1)
+            S2 = Pp + float(Rl); K = Pp / S2
+            mu2, P2 = mup + K * (z - mup), Pp - K * S2 * K               # filtered later state
+            J = P1 / Pp
+            ms, Pss = mu1 + J * (mu2 - mup), P1 + J * (P2 - Pp) * J
+            # direct conditioning of the earlier state on y (if used) and z via the joint Gaussian
+            names = (['y'] if useA else []) + ['z']
+            cov_xo = np.array([1.0] * len(names)); obs = np.array(([y] if useA else []) + [z], float)
+            Soo = np.array([[1 + (0.25 if a == b == 'y' else 0) + (float(q + Rl) if a == b == 'z' else 0) for b in names] for a in names])
+            mb = cov_xo @ np.linalg.solve(Soo, obs); Pb = 1 - cov_xo @ np.linalg.solve(Soo, cov_xo)
+            assert np.allclose([ms, Pss], [mb, Pb]); n += 1
+ok(n == 18, '§9.3: RTS step equals direct conditioning in all 18 combinations (3 early readings x 3 late readings x A used or omitted)')
+
+print(f'{N_OK} checks, all pass')

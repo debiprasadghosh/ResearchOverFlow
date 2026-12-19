@@ -1,0 +1,268 @@
+"""B27_haar_checks.py -- checks every derivation, table entry and worked number in
+B27 'Theta-Band Haar Attentionlet' (Memory Consolidation, Series B, Paper 27).
+Python 3 and NumPy only (fractions, itertools and math from the standard library).
+Run: python3 B27_haar_checks.py   (prints one line per check and a final count)."""
+import itertools, math
+from fractions import Fraction as Fr
+import numpy as np
+
+PASS = FAIL = 0
+def check(name, ok, detail=''):
+    global PASS, FAIL
+    ok = bool(ok); PASS += ok; FAIL += (not ok)
+    print(('PASS ' if ok else 'FAIL ') + name + (f'   [{detail}]' if detail else ''))
+def close(a, b, tol=1e-9): return abs(a - b) <= tol * max(1.0, abs(b))
+rng = np.random.default_rng(27)
+FS, N, LEVELS = 256, 4096, 8
+t = np.arange(N) / FS
+
+# ---------- Haar transform, coarse-to-fine packing (Section 2 sign convention) ----------
+def haar(x, levels=LEVELS):
+    a = np.asarray(x, dtype=complex if np.iscomplexobj(x) else float).copy(); det = []
+    for _ in range(levels):
+        d = (a[0::2] - a[1::2]) / np.sqrt(2); a = (a[0::2] + a[1::2]) / np.sqrt(2); det.append(d)
+    return np.concatenate([a] + det[::-1])
+def ihaar(z, levels=LEVELS):
+    n = len(z); m = n >> levels; a = z[:m].copy(); pos = m
+    for _ in range(levels):
+        d = z[pos:pos + len(a)]; pos += len(a); out = np.empty(2 * len(a), dtype=z.dtype)
+        out[0::2] = (a + d) / np.sqrt(2); out[1::2] = (a - d) / np.sqrt(2); a = out
+    return a
+def block(j, n=N):
+    L = n >> j; return slice(L, 2 * L)
+
+print('== Section 2, Table 1: addresses and bands ==')
+rows = [('A8', 0, 15, 16, 0, 0.5)] + [(f'D{j}', N >> j, 2 * (N >> j) - 1, N >> j, FS / 2 ** (j + 1), FS / 2 ** j) for j in range(8, 0, -1)]
+want = [('A8', 0, 15, 16, 0, .5), ('D8', 16, 31, 16, .5, 1), ('D7', 32, 63, 32, 1, 2), ('D6', 64, 127, 64, 2, 4), ('D5', 128, 255, 128, 4, 8),
+        ('D4', 256, 511, 256, 8, 16), ('D3', 512, 1023, 512, 16, 32), ('D2', 1024, 2047, 1024, 32, 64), ('D1', 2048, 4095, 2048, 64, 128)]
+check('Table 1: every block, index range, count and nominal band', rows == want)
+check('Table 1: counts sum to 4,096 and blocks tile 0..4095 without gaps', sum(r[3] for r in rows) == N and all(rows[k][2] + 1 == rows[k + 1][1] for k in range(8)))
+W = np.array([haar(e) for e in np.eye(64)], dtype=float)  # small orthonormality check on 64 samples, 6 levels
+W6 = np.array([haar(e, 6) for e in np.eye(64)])
+check('Haar matrix (64 samples, 6 levels) is orthonormal', np.allclose(W6 @ W6.T, np.eye(64)))
+x = rng.standard_normal(N)
+check('full 8-level transform is invertible and energy preserving', np.allclose(ihaar(haar(x)), x) and close(np.sum(haar(x) ** 2), np.sum(x ** 2)))
+# a D5 coefficient is (sum of first 16 - sum of next 16)/sqrt(32) over a 32-sample window
+z = haar(x); k = 37
+check('D5 entry 128+k = (sum of 16 samples - next 16)/sqrt(32) over samples 32k..32k+31', close(z[128 + k], (x[32 * k:32 * k + 16].sum() - x[32 * k + 16:32 * k + 32].sum()) / np.sqrt(32)))
+check('D5 support 32 samples = 125 ms; 8 coefficients per second; two groups of 16', 32 / FS == 0.125 and FS / 32 == 8)
+check('storage: slice 128/4096 = 3.125%, prefix 256/4096 = 6.25%', Fr(128, 4096) == Fr(3125, 100000) and Fr(256, 4096) == Fr(625, 10000))
+check('at 512 Hz the 4-8 Hz level is D6 (512/2^7 = 4, 512/2^6 = 8)', 512 / 2 ** 7 == 4 and 512 / 2 ** 6 == 8)
+check('doubling the record at 256 Hz moves D5 to 256-511', (block(5, 2 * N).start, block(5, 2 * N).stop - 1) == (256, 511))
+check('Section 7.1: one D5 window (32 samples) covers eight D2 windows (4 samples)', 32 // 4 == 8)
+
+print('== Section 3, Proposition 1: energy response ==')
+def E(j, f, fs=FS):
+    L = 2 ** j; xx = np.pi * f / fs
+    return 4 * np.sin(L * xx / 2) ** 4 / (L ** 2 * np.sin(xx) ** 2)
+L, xx = 32, np.pi * 6 / FS
+S = np.sum(np.exp(2j * xx * np.arange(L // 2)))
+check('half-block geometric sum magnitude |sin(Lx/2)/sin x|', close(abs(S), abs(np.sin(L * xx / 2) / np.sin(xx))))
+check('after subtracting the second half: 2 sin^2(Lx/2)/|sin x|', close(abs(S * (1 - np.exp(1j * L * xx))), 2 * np.sin(L * xx / 2) ** 2 / abs(np.sin(xx))))
+ok = True
+for f in (0.7, 3.1, 4.0, 6.0, 7.3, 11.0, 40.0):
+    zc = haar(np.exp(2j * np.pi * f * t)); tot = np.sum(abs(zc) ** 2)
+    for j in range(1, 9): ok &= close(np.sum(abs(zc[block(j)]) ** 2) / tot, E(j, f), 1e-10)
+check('formula equals the measured level energy of a complex sinusoid (7 frequencies x 8 levels)', ok)
+ok = True; d6 = []
+for ph in np.linspace(0, np.pi, 721):
+    xr = np.cos(2 * np.pi * 6 * t + ph); zr = haar(xr); tot = np.sum(zr ** 2)
+    if ph in (0, np.pi / 3, 1.0): ok &= all(close(np.sum(zr[block(j)] ** 2) / tot, E(j, 6), 1e-10) for j in range(1, 6))
+    ok &= close(np.sum(zr[block(5)] ** 2) / tot, E(5, 6), 1e-10) and close(np.sum(zr[block(4)] ** 2) / tot, E(4, 6), 1e-10)
+    d6.append(np.sum(zr[block(6)] ** 2) / tot)
+check('a real 6 Hz cosine gives the D1-D5 fractions at every phase (16 s holds 96 whole cycles)', ok)
+d6 = np.array(d6)
+check('V2 note: D6 of a real 6 Hz cosine depends on phase, from ~0 to 9.02%; its phase average is 4.51%', d6.min() < 1e-5 and round(100 * d6.max(), 2) == 9.02 and close(np.mean(d6[:-1]), E(6, 6), 1e-6), f'min {d6.min():.2e}, max {d6.max():.6f}, mean {np.mean(d6[:-1]):.6f}')
+z6b = haar(np.cos(2 * np.pi * 6 * t + 0.4))[block(6)]
+check('V2 note: successive D6 windows start half a cycle apart, so all 64 D6 coefficients have equal size', np.allclose(abs(z6b), abs(z6b[0])) and close(2 * np.pi * 6 * 64 / FS, 3 * np.pi))
+check('D7 also receives 4.51% at 6 Hz (formula)', round(100 * E(7, 6), 2) == 4.51)
+fs_ = np.linspace(0.3, 30, 25); avg_ok = True
+for f in fs_:
+    num = den = 0
+    for ph in np.linspace(0, 2 * np.pi, 16, endpoint=False):
+        zr = haar(np.cos(2 * np.pi * f * t + ph)); num += np.sum(zr[block(5)] ** 2); den += np.sum(zr ** 2)
+    avg_ok &= abs(num / den - E(5, f)) < 2e-3
+check('phase-averaged real sinusoid matches the formula at 25 frequencies (finite-record edge effects < 0.002)', avg_ok)
+e5, e4, e6 = E(5, 6), E(4, 6), E(6, 6)
+check('6 Hz: D5 52.59%, D4 27.51%, D6 4.51%', (round(100 * e5, 2), round(100 * e4, 2), round(100 * e6, 2)) == (52.59, 27.51, 4.51), f'{e5:.6f}, {e4:.6f}, {e6:.6f}')
+check('abstract: 52.6%', round(100 * e5, 1) == 52.6)
+check('closed forms at 6 Hz: Lx/2 = 3pi/8 (D5), 3pi/16 (D4), 3pi/4 (D6)', close(32 * xx / 2, 3 * np.pi / 8) and close(16 * xx / 2, 3 * np.pi / 16) and close(64 * xx / 2, 3 * np.pi / 4))
+check('remaining energy outside D4-D6 = 15.39%', round(100 * (1 - e4 - e5 - e6), 2) == 15.39, f'{1 - e4 - e5 - e6:.6f}')
+check('all eight detail levels and A8 sum to one at 6 Hz', close(sum(E(j, 6) for j in range(1, 9)) + np.sum(haar(np.exp(2j * np.pi * 6 * t))[:16].__abs__() ** 2) / N, 1.0))
+fgrid = np.linspace(0.5, 64, 2000)
+check('D5 response peaks inside 4-8 Hz', 4 <= fgrid[np.argmax(E(5, fgrid))] <= 8, f'peak at {fgrid[np.argmax(E(5, fgrid))]:.2f} Hz')
+
+print('== Section 3: the matched 2 Hz / 6 Hz pair ==')
+check('6 Hz advances 3pi/2 per D5 block; 2 Hz advances pi/2', close(2 * np.pi * 6 * 32 / FS, 3 * np.pi / 2) and close(2 * np.pi * 2 * 32 / FS, np.pi / 2))
+check('3pi/2 = -pi/2 mod 2pi (opposite rotations)', close((3 * np.pi / 2) % (2 * np.pi) - 2 * np.pi, -np.pi / 2))
+z6 = haar(np.cos(12 * np.pi * t))[block(5)]
+B = np.stack([haar(np.cos(4 * np.pi * t))[block(5)], haar(np.sin(4 * np.pi * t))[block(5)]], 1)
+c, *_ = np.linalg.lstsq(B, z6, rcond=None)
+check('least-squares fit over all 128 D5 values: 1.935008 cos(4 pi t) - 0.190582 sin(4 pi t)', round(c[0], 6) == 1.935008 and round(c[1], 6) == -0.190582, f'{c[0]:.9f}, {c[1]:.9f}')
+check('amplitude ~1.944', round(np.hypot(*c), 3) == 1.944, f'{np.hypot(*c):.6f}')
+resid = np.max(abs(B @ c - z6))
+check('all 128 D5 values equal to numerical precision', resid < 1e-12, f'max |difference| = {resid:.1e}')
+D = lambda f: 2 * np.sin(32 * np.pi * f / FS / 2) ** 2 / abs(np.sin(np.pi * f / FS)) / np.sqrt(32)
+check('amplitude = ratio of block responses |D(6 Hz)|/|D(2 Hz)|', close(np.hypot(*c), D(6) / D(2), 1e-10))
+check('D5 coefficients follow a period-4 pattern for both inputs', np.allclose(z6[:4], z6[4:8]) and np.allclose((B @ c)[:4], (B @ c)[124:128]))
+x2 = c[0] * np.cos(4 * np.pi * t) + c[1] * np.sin(4 * np.pi * t); full6, full2 = haar(np.cos(12 * np.pi * t)), haar(x2)
+check('the two inputs differ in D4 and D6 (full transform still separates them)', np.linalg.norm(full6[block(4)] - full2[block(4)]) > 1 and np.linalg.norm(full6[block(6)] - full2[block(6)]) > 1)
+ok = True
+for ph in rng.uniform(0, 2 * np.pi, 5):
+    zz = haar(np.cos(12 * np.pi * t + ph))[block(5)]; cc, *_ = np.linalg.lstsq(B, zz, rcond=None); ok &= np.max(abs(B @ cc - zz)) < 1e-12
+check('a matching 2 Hz input exists for a 6 Hz cosine of any phase', ok)
+
+print('== Section 4: midpoint, width and overlap ==')
+pp = rng.uniform(0, 1, (50, 2)); a_ = (pp[:, 0] + pp[:, 1]) / np.sqrt(2); d_ = (pp[:, 0] - pp[:, 1]) / np.sqrt(2)
+check('m = a/sqrt2 = (p_t + p_t+1)/2 and h = -sqrt2 d = p_t+1 - p_t', np.allclose(a_ / np.sqrt(2), pp.mean(1)) and np.allclose(-np.sqrt(2) * d_, pp[:, 1] - pp[:, 0]))
+r = np.array([0., 0, 1, 1])
+check('(0,0,1,1): decimated first-level details both zero', np.allclose((r[0::2] - r[1::2]) / np.sqrt(2), 0))
+check('(0,0,1,1): sliding increments (0, 1, 0)', list(np.diff(r)) == [0, 1, 0])
+
+print('== Section 5: Owen weights and Shapley ==')
+def subsets(pl):
+    for k in range(len(pl) + 1):
+        for cc in itertools.combinations(pl, k): yield frozenset(cc)
+def shapley(n, v):
+    phi = [Fr(0)] * n; perms = list(itertools.permutations(range(n)))
+    for order in perms:
+        Sx = frozenset()
+        for i in order: phi[i] += Fr(v(Sx | {i})) - Fr(v(Sx)); Sx = Sx | {i}
+    return [q / len(perms) for q in phi]
+def random_game(n):
+    tab = {Sx: int(rng.integers(-5, 6)) for Sx in subsets(range(n))}; return lambda Sx: tab[frozenset(Sx)]
+def Fcoef(n, v, i):
+    others = [j for j in range(n) if j != i]; co = np.zeros(n)
+    for Sx in subsets(others):
+        k = len(Sx); base = np.polynomial.polynomial.polymul([0] * k + [1], np.polynomial.polynomial.polypow([1, -1], n - 1 - k))
+        co[:len(base)] += (v(Sx | {i}) - v(Sx)) * base
+    return co
+pv = lambda co, p: np.polynomial.polynomial.polyval(p, co)
+def beta_int(k, m):  # exact integral of p^k (1-p)^m on [0,1]
+    return Fr(math.factorial(k) * math.factorial(m), math.factorial(k + m + 1))
+check('integral of p^k(1-p)^(n-1-k) = k!(n-1-k)!/n! for n = 1..8', all(beta_int(k, n - 1 - k) == Fr(math.factorial(k) * math.factorial(n - 1 - k), math.factorial(n)) for n in range(1, 9) for k in range(n)))
+check('this equals the chance that the predecessors of i are a given k-set in a random order', all(Fr(math.factorial(k) * math.factorial(n - 1 - k), math.factorial(n)) == Fr(1, n * math.comb(n - 1, k)) for n in range(1, 9) for k in range(n)))
+ok = True
+for n in (2, 3, 4, 5):
+    for _ in range(4):
+        v = random_game(n); sh = shapley(n, v)
+        for i in range(n):
+            ci = np.polynomial.polynomial.polyint(Fcoef(n, v, i)); ok &= close(pv(ci, 1) - pv(ci, 0), float(sh[i]), 1e-10)
+check('integral of F_i over [0,1] equals Shapley on random games n = 2..5', ok)
+
+print('== Proposition 2: signed midpoint quadrature ==')
+def Q(path, F):
+    p = np.asarray(path); h = np.diff(p); m = (p[1:] + p[:-1]) / 2; return np.sum(h * F(m)), np.sum(abs(h) ** 3), np.max(abs(h)), np.sum(abs(h))
+def random_path(steps):
+    p = [0.0]
+    for _ in range(steps): p.append(float(np.clip(p[-1] + rng.normal(0.04, 0.08), 0, 1)))
+    return p + [1.0]
+ok_bound = ok_hv = True
+tests = [(lambda p: np.sin(3 * p) + p ** 2, lambda p: -np.cos(3 * p) / 3 + p ** 3 / 3, 7.0), (lambda p: np.exp(2 * p), lambda p: (np.exp(2 * p) - 1) / 2, 4 * np.e ** 2)]
+for _ in range(60):
+    path = random_path(int(rng.integers(5, 80)))
+    for F, Fint, M2 in tests:
+        q, s3, H, V = Q(path, F); err = abs(q - (Fint(1) - Fint(0)))
+        ok_bound &= err <= M2 / 24 * s3 + 1e-12; ok_hv &= s3 <= H ** 2 * V + 1e-15
+check('|Q - phi| <= (M2/24) sum |h|^3 on 60 random reversing paths, two non-polynomial F', ok_bound)
+check('sum |h|^3 <= H^2 V on every path', ok_hv)
+ok = True
+for _ in range(20):
+    a0, b0 = rng.uniform(0, 1, 2); h0 = b0 - a0
+    ok &= close(h0 ** 3 * 2 / 24, (b0 ** 3 - a0 ** 3) / 3 - h0 * ((a0 + b0) / 2) ** 2, 1e-9)
+check('error on one interval for F = p^2 is exactly M2 h^3/24 (bound attained, either direction)', ok)
+check('telescoping: signed sum of exact interval integrals equals the [0,1] integral', all(close(np.sum(np.diff(np.asarray(pth) ** 3) / 3), 1 / 3) for pth in (random_path(30) for _ in range(10))))
+cyc = list(np.linspace(0, 1, 9)) + list(np.linspace(1, 0, 9))[1:]
+check('signed rule over 0 -> 1 -> 0 gives zero', close(Q(cyc, lambda p: np.exp(p))[0], 0, 1e-12))
+up, dn = Q(cyc[:9], lambda p: p ** 2)[0], Q(cyc[8:], lambda p: p ** 2)[0]
+check('cycle: (rising - descending)/2 = (sum |h| F(m))/2 when halves are monotone', close((up - dn) / 2, np.sum(np.abs(np.diff(cyc)) * ((np.array(cyc[1:]) + cyc[:-1]) / 2) ** 2) / 2))
+ok = True
+for M in (8, 16, 32):
+    q, s3, H, V = Q(np.linspace(0, 1, M + 1), lambda p: p ** 2); ok &= V == 1.0 or close(V, 1)
+check('a monotone sweep has V = 1', ok)
+
+print('== Section 6: revisiting a coalition ==')
+n3 = lambda Sx: int(len(Sx) == 3)
+check('three necessary cues: Shapley 1/3 each', shapley(3, n3) == [Fr(1, 3)] * 3)
+check('three necessary cues: F(p) = p^2', np.allclose(Fcoef(3, n3, 0), [0, 0, 1]))
+check('integral of p^2 on [1/2,1] = 7/24', Fr(1, 3) - Fr(1, 24) == Fr(7, 24))
+check('absolute rule limit [1/3 + 2(7/24)]/2 = 11/24 = 0.458333', (Fr(1, 3) + 2 * Fr(7, 24)) / 2 == Fr(11, 24) and round(11 / 24, 5) == 0.45833)
+check('signed rule limit 1/3 - 7/24 + 7/24 = 1/3', Fr(1, 3) - Fr(7, 24) + Fr(7, 24) == Fr(1, 3))
+check('revisit raises the absolute estimate by 1/8 per cue', Fr(11, 24) - Fr(1, 3) == Fr(1, 8))
+
+print('== Table 2 ==')
+def cos_sweep(M):
+    p = (1 - np.cos(np.pi * np.arange(M + 1) / M)) / 2; return p
+def revisit(M):
+    return np.concatenate([np.linspace(0, 1, M + 1), np.linspace(1, .5, M // 2 + 1)[1:], np.linspace(.5, 1, M // 2 + 1)[1:]])
+F3 = lambda p: p ** 2
+FAB = lambda p: 32 * p * (1 - p) - 136 * (p * (1 - p)) ** 2
+def absQ(path, F):
+    p = np.asarray(path); h = np.diff(p); m = (p[1:] + p[:-1]) / 2; return np.sum(abs(h) * F(m)) / np.sum(abs(h))
+T2 = {4: (0.325444, 0.800627, 0.453125, 0.328125), 8: (0.331233, 0.808026, 0.457031, 0.332031), 16: (0.332800, 0.802431, 0.458008, 0.333008),
+      32: (0.333200, 0.800634, 0.458252, 0.333252), 64: (0.333300, 0.800160, 0.458313, 0.333313)}
+got = {}
+for M, row in T2.items():
+    vals = (Q(cos_sweep(M), F3)[0], Q(cos_sweep(M), FAB)[0], absQ(revisit(M), F3), Q(revisit(M), F3)[0]); got[M] = vals
+    check(f'Table 2 row M = {M}', all(round(a, 6) == b for a, b in zip(vals, row)), ', '.join(f'{a:.6f}' for a in vals))
+check('revisit signed = 1/3 - 1/(12 M^2) exactly (midpoint error for p^2)', all(close(got[M][3], 1 / 3 - 1 / (12 * M * M), 1e-12) for M in T2))
+check('Table 2 limits: 1/3, 0.8, 11/24, 1/3 (M = 4096)', close(Q(cos_sweep(4096), F3)[0], 1 / 3, 1e-6) and close(Q(cos_sweep(4096), FAB)[0], .8, 1e-6) and close(absQ(revisit(4096), F3), 11 / 24, 1e-6))
+dk = [0, 0, 4, -6, 4, 0, 0]
+v6 = lambda Sx: 10 * len(Sx) + dk[len(Sx)] * ((0 in Sx) - (1 in Sx))
+check('B22/B24 six-memory game: Shapley 10.4, 9.6, 10 x 4 (gap 0.8)', shapley(6, v6) == [Fr(52, 5), Fr(48, 5)] + [Fr(10)] * 4)
+diff = Fcoef(6, v6, 0) - Fcoef(6, v6, 1)
+tgt = np.polynomial.polynomial.polysub(32 * np.array([0, 1, -1.]), 136 * np.polynomial.polynomial.polypow([0, 1, -1.], 2))
+check('F_A - F_B = 32u - 136u^2, u = p(1-p)', np.allclose(np.pad(diff, (0, 6 - len(diff))), np.pad(tgt, (0, 6 - len(tgt)))[:6]) and len(np.trim_zeros(tgt, 'b')) <= 6)
+check('exact integral 32/6 - 136/30 = 0.8', Fr(32, 6) - Fr(136, 30) == Fr(4, 5))
+check('four-step A - B is closer to 0.8 than eight-step', abs(got[4][1] - .8) < abs(got[8][1] - .8))
+check('cosine triple errors decrease monotonically in M', all(abs(got[a][0] - 1 / 3) > abs(got[b][0] - 1 / 3) for a, b in ((4, 8), (8, 16), (16, 32), (32, 64))))
+
+print('== Section 8.1: residual refinement ==')
+def dQ(F, m, h): return h * ((F(m - h / 4) + F(m + h / 4)) / 2 - F(m))
+ok = True
+for _ in range(20):
+    m0, h0 = rng.uniform(.2, .8), rng.uniform(-.3, .3); F = lambda p: np.exp(p) * np.sin(2 * p)
+    parent = h0 * F(m0); children = h0 / 2 * (F(m0 - h0 / 4) + F(m0 + h0 / 4)); ok &= close(children - parent, dQ(F, m0, h0), 1e-12)
+check('Delta Q = children - parent for any F and either sign of h', ok)
+check('F = p^2 on [0,1]: parent 1/4, children (1/16 + 9/16)/2 = 5/16, residual 1/16', Fr(1, 4) == Fr(1, 2) ** 2 and (Fr(1, 16) + Fr(9, 16)) / 2 == Fr(5, 16) and Fr(5, 16) - Fr(1, 4) == Fr(1, 16) and close(dQ(F3, .5, 1), 1 / 16))
+check('affine F: residual zero at any width', all(close(dQ(lambda p: 3 - 2 * p, m0, h0), 0, 1e-15) for m0, h0 in rng.uniform(0, 1, (10, 2))))
+check('quadratic F: residual = F" h^3/32 (curvature, not width alone)', all(close(dQ(lambda p: c2 * p ** 2 + p, .4, h0), 2 * c2 * h0 ** 3 / 32, 1e-12) for c2, h0 in rng.uniform(-2, 2, (10, 2))))
+
+print('== Section 8.2: B24 estimator ==')
+ok = True
+for n in (3, 4):
+    for _ in range(4):
+        v = random_game(n); b = Fr(int(rng.integers(-3, 4)))
+        for m in (Fr(1, 4), Fr(1, 2), Fr(3, 5)):
+            for i in range(n):
+                EU = Fr(0)
+                for Sx in subsets(range(n)):
+                    pr = Fr(1)
+                    for j in range(n): pr *= m if j in Sx else 1 - m
+                    Z = 1 if i in Sx else 0; EU += pr * (Z - m) * (v(Sx) - b) / (m * (1 - m))
+                Fm = sum(Fr(c_).limit_denominator(1) * m ** k for k, c_ in enumerate(Fcoef(n, v, i)))
+                ok &= EU == Fm
+check('E[U_i | m] = F_i(m) exactly for random games, any fixed baseline, m = 1/4, 1/2, 3/5', ok)
+v = random_game(4); m = 0.3; draws = rng.random((200000, 4)) < m
+Y = np.array([v(frozenset(np.nonzero(r)[0])) for r in draws[:20000]]); Zf = draws[:20000, 0]
+check('Monte Carlo agrees (20,000 draws)', abs(np.mean((Zf - m) * (Y - 1.0) / (m * (1 - m))) - pv(Fcoef(4, v, 0), m)) < 0.25)
+th = np.linspace(0, np.pi, 200001); p_th = (1 - np.cos(th)) / 2; g_th = np.pi / 2 * np.abs(np.sin(th))
+check('B26 gain g = pi x (dp/dtheta) on the rising half: phase average of g F(p) = integral of F dp', close(np.trapezoid(g_th * p_th ** 2, th) / np.pi, 1 / 3, 1e-8))
+dbl = np.sum(np.diff(p_th) * np.pi / 2 * np.abs(np.sin((th[1:] + th[:-1]) / 2)) * ((p_th[1:] + p_th[:-1]) / 2) ** 2)
+check('multiplying h by the gain again changes the target (F = p^2: 5 pi^2/128 ~ 0.386, not 1/3)', close(dbl, 5 * np.pi ** 2 / 128, 1e-6) and abs(dbl - 1 / 3) > .05, f'{dbl:.6f}')
+
+print('== Section 8.3: variance of the signed sum ==')
+h_ = np.array([.2, .3, -.1, .1, .5]); s_ = np.array([1., .5, 2., 1.5, .7])
+sim = (rng.standard_normal((400000, 5)) * s_) @ h_
+check('variance of sum h_t X_t = sum h_t^2 sigma_t^2 (independent estimates)', abs(np.var(sim) - np.sum(h_ ** 2 * s_ ** 2)) < 0.01 * np.sum(h_ ** 2 * s_ ** 2))
+
+print('== Section 10 ==')
+th1 = rng.uniform(0, np.pi, 10)
+check('10.1 dp/dtheta = sin(theta)/2 for p = (1 - cos theta)/2', all(close(((1 - np.cos(q + 1e-6)) - (1 - np.cos(q - 1e-6))) / 4e-6, np.sin(q) / 2, 1e-6) for q in th1))
+check('10.1 Haar difference of p between two phases equals the integrated rate exactly', all(close((np.cos(a0) - np.cos(b0)) / 2, (1 - np.cos(b0)) / 2 - (1 - np.cos(a0)) / 2) for a0, b0 in rng.uniform(0, np.pi, (10, 2))))
+check('10.1 rotation clock: 2 pi f/fs per sample returns after fs/f samples', close(2 * np.pi * 6 / FS * (FS / 6), 2 * np.pi))
+check('10.2 restricted average over [0.2, 0.8] of p^2 = 0.28, below 1/3', (Fr(4, 5) ** 3 - Fr(1, 5) ** 3) / 3 / Fr(3, 5) == Fr(7, 25) and Fr(7, 25) < Fr(1, 3))
+const = np.mean([np.sum(np.abs(np.diff(rng.binomial(40, .5, 50) / 40))) for _ in range(200)])
+check('10.2 constant p sampled from a finite population still shows positive absolute variation', const > 1, f'mean total variation {const:.2f} over 49 steps')
+
+print(f'\n{PASS} passed, {FAIL} failed')
