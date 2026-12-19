@@ -1,0 +1,344 @@
+"""B31 independent checks. Python 3 + NumPy (fractions and math from the standard library).
+Recomputes the theorems, closed forms, tables and counterexamples of B31 without the paper's simulation helpers,
+except B30's psk_model.values for the B30 world, which check 2 compares with direct Gaussian conditioning.
+Run from any folder: python3 B31_psk_pi_checks.py"""
+import os, sys, json, math, numpy as np
+from fractions import Fraction as Fr
+from itertools import permutations, combinations
+HERE = os.path.dirname(os.path.abspath(__file__)); B = os.path.join(HERE, 'build')
+sys.path.insert(0, os.path.join(B, 'sim')); import psk_model as M
+rng = np.random.default_rng(31031); n_ok = 0
+def ok(cond, msg):
+    global n_ok
+    assert cond, msg; n_ok += 1; print('ok', n_ok, msg)
+TXT = open(os.path.join(B, 'src', 'B31.md'), encoding='utf-8').read()
+RES = os.path.join(B, 'results')
+
+# ---------- own game helpers ----------
+def pc(n): return np.array([bin(s).count('1') for s in range(2 ** n)])
+def psi(v, n, p):
+    c = pc(n); out = np.zeros(n)
+    for i in range(n):
+        for S in range(2 ** n):
+            if not S >> i & 1: out[i] += p ** c[S] * (1 - p) ** (n - 1 - c[S]) * (v[S | 1 << i] - v[S])
+    return out
+def mle(v, n, x):
+    tot = 0.0
+    for S in range(2 ** n):
+        w = 1.0
+        for i in range(n): w *= x[i] if S >> i & 1 else 1 - x[i]
+        tot += w * v[S]
+    return tot
+def Fset(v, n, R, lo, hi): return mle(v, n, [hi if i in R else lo for i in range(n)])
+def shapley_perm(v, n):
+    phi = np.zeros(n); perms = list(permutations(range(n)))
+    for o in perms:
+        S = 0
+        for i in o: phi[i] += v[S | 1 << i] - v[S]; S |= 1 << i
+    return phi / len(perms)
+def rand_game(n, monotone=False):
+    v = rng.standard_normal(2 ** n); v[0] = 0
+    if monotone: v = np.array([sum(abs(w) for w in rng.standard_normal(bin(S).count('1'))) for S in range(2 ** n)])
+    return v
+def coverage_game(n):
+    """Weighted coverage: monotone submodular."""
+    U = 8; w = rng.random(U); sets = [set(np.flatnonzero(rng.random(U) < 0.4)) for _ in range(n)]
+    return np.array([w[list(set().union(*[sets[i] for i in range(n) if S >> i & 1]))].sum() if S else 0.0 for S in range(2 ** n)])
+def gauss_game(P0, H, R):
+    n = H.shape[0]; C = H @ P0 @ H.T + R; Cxz = P0 @ H.T; v = np.zeros(2 ** n)
+    for S in range(1, 2 ** n):
+        idx = [i for i in range(n) if S >> i & 1]; v[S] = np.trace(Cxz[:, idx] @ np.linalg.solve(C[np.ix_(idx, idx)], Cxz[:, idx].T))
+    return v
+
+# ---------- Theorem 1 ----------
+mx = 0
+for _ in range(40):
+    n = int(rng.integers(2, 6)); v = rand_game(n); full = 2 ** n - 1
+    iso = np.array([v[1 << i] - v[0] for i in range(n)]); rem = np.array([v[full] - v[full ^ 1 << i] for i in range(n)])
+    bz = np.array([sum(v[S | 1 << i] - v[S] for S in range(2 ** n) if not S >> i & 1) / 2 ** (n - 1) for i in range(n)])
+    mx = max(mx, np.abs(psi(v, n, 0) - iso).max(), np.abs(psi(v, n, 1) - rem).max(), np.abs(psi(v, n, .5) - bz).max())
+ok(mx < 1e-12, f'Theorem 1(b): psi(0), psi(1/2), psi(1) are isolated value, Banzhaf, removal loss on 40 random games ({mx:.0e})')
+mx = 0
+for _ in range(20):
+    n = int(rng.integers(2, 6)); v = rand_game(n); x, w = np.polynomial.legendre.leggauss(12)
+    mx = max(mx, np.abs(sum(wk / 2 * psi(v, n, (xk + 1) / 2) for xk, wk in zip(x, w)) - shapley_perm(v, n)).max())
+ok(mx < 1e-12, f'Theorem 1(c): Shapley credit (all orderings) equals the integral of psi over [0, 1] ({mx:.0e})')
+for n in range(1, 9):
+    for s in range(n):
+        assert Fr(math.factorial(s) * math.factorial(n - 1 - s), math.factorial(n)) == Fr(1, n * math.comb(n - 1, s))
+ok(True, 'uniform-measure moments s!(n-1-s)!/n! equal the Shapley weights for n = 1..8 (exact)')
+mx = 0
+for _ in range(30):
+    n = int(rng.integers(2, 6)); v = rand_game(n); lo, hi = sorted(rng.random(2)); i = int(rng.integers(n))
+    mx = max(mx, abs(Fset(v, n, [i], lo, hi) - Fset(v, n, [], lo, hi) - (hi - lo) * psi(v, n, lo)[i]))
+ok(mx < 1e-12, f'Theorem 1(a): one rehearsal raises the expected gain by (pi_hi - pi_lo) psi_i(pi_lo), 30 random games ({mx:.0e})')
+
+# ---------- Proposition 2 ----------
+def inter(v, n, i, j, p):
+    c = pc(n); return sum(p ** c[S] * (1 - p) ** (n - 2 - c[S]) * (v[S | 1 << i | 1 << j] - v[S | 1 << i] - v[S | 1 << j] + v[S])
+                          for S in range(2 ** n) if not (S >> i & 1 or S >> j & 1))
+mx = 0
+for _ in range(40):
+    n = int(rng.integers(2, 6)); v = rand_game(n); p = float(rng.uniform(.05, .95)); h = 1e-6
+    d = (psi(v, n, p + h) - psi(v, n, p - h)) / (2 * h)
+    mx = max(mx, np.abs(d - [sum(inter(v, n, i, j, p) for j in range(n) if j != i) for i in range(n)]).max())
+ok(mx < 1e-8, f'Proposition 2: d psi_i/dp equals the summed pairwise interaction, 40 random games ({mx:.0e})')
+okdec = True
+for _ in range(30):
+    n = int(rng.integers(2, 6)); v = coverage_game(n); ps = np.array([psi(v, n, p) for p in np.linspace(0, 1, 51)])
+    okdec &= bool(np.all(np.diff(ps, axis=0) <= 1e-12))
+ok(okdec, 'Proposition 2: in submodular (coverage) games every credit is non-increasing along the axis')
+for n in range(2, 6):
+    v = rand_game(n); p = np.linspace(0, 1, n + 3); d = psi_vals = np.array([psi(v, n, q)[0] - psi(v, n, q)[1] for q in p])
+    assert abs(np.polyfit(p, d, n - 1, full=True)[1].sum() if len(np.polyfit(p, d, n - 1, full=True)[1]) else 0) < 1e-12
+ok(True, 'psi_i - psi_j is a polynomial of degree n - 1, so two credits cross at most n - 1 times')
+
+# ---------- B30 world ----------
+def direct_values(m, rho, s, kappa, r, sA2=0.25):
+    SigY = M.y_noise_cov(m, rho, s); P0 = np.array([[1, kappa], [kappa, 1.]]); N = m + 1
+    H = np.zeros((N + 1, 2)); H[0, 0] = 1; H[1, 0] = 1; H[2:, 1] = 1
+    Rn = np.zeros((N + 1, N + 1)); Rn[0, 0] = r; Rn[1, 1] = sA2; Rn[2:, 2:] = SigY
+    C = H @ P0 @ H.T + Rn; Cxz = P0 @ H.T
+    def post(rows):
+        rows = [0] + rows; return np.trace(P0 - Cxz[:, rows] @ np.linalg.solve(C[np.ix_(rows, rows)], Cxz[:, rows].T))
+    base = post([]); return np.array([base - post([i + 1 for i in range(N) if S >> i & 1]) for S in range(2 ** N)])
+mx = 0
+for _ in range(20):
+    m = int(rng.integers(1, 7)); rho = float(rng.choice([0, .3, .6])); s = float(rng.choice([0, .5, 1])); kap = float(rng.choice([0, .5])); P = float(rng.choice(np.arange(1, 10) / 10))
+    v, _ = M.values(M.y_info_table(M.y_noise_cov(m, rho, s)), .25, P / (1 - P), kap); mx = max(mx, np.abs(v - direct_values(m, rho, s, kap, P / (1 - P))).max())
+ok(mx < 1e-10, f'B30-world coalition values equal direct Gaussian conditioning in 20 random worlds ({mx:.0e})')
+sw = []; on = 0; nsub = 0; dec_ok = True; tot = 0; pg = np.linspace(0, 1, 201)
+for m in range(1, 7):
+    N = m + 1; _, semi = M.weight_matrices(N); W = np.array([M.semivalue_matrix(N, p, semi) for p in pg])
+    for rho in (0, .3, .6):
+        for s in (0, .5, 1):
+            if m == 1 and (rho or s): continue
+            yi = M.y_info_table(M.y_noise_cov(m, rho, s))
+            for k in (0, .5):
+                for P in np.arange(1, 10) / 10:
+                    v, _ = M.values(yi, .25, P / (1 - P), k); ps = W @ v; tot += 1
+                    top = np.argmax(ps + 1e-13 * np.arange(N)[::-1], 1); sw.append(int((np.diff(top) != 0).sum()))
+                    sh = np.trapezoid(ps, pg, axis=0); on += bool(np.any(ps[:, np.argmax(M.weight_matrices(N)[0]['shapley'] @ v)] >= ps.max(1) - 1e-12))
+                    sub = all(v[S | 1 << i | 1 << j] - v[S | 1 << i] - v[S | 1 << j] + v[S] <= 1e-12 for S in range(2 ** N) for i in range(N) for j in range(i + 1, N) if not (S >> i & 1 or S >> j & 1))
+                    nsub += sub
+                    if sub: dec_ok &= bool(np.all(np.diff(ps, axis=0) <= 1e-12))
+h = np.bincount(sw)
+ok(tot == 828 and h.tolist() == [352, 476] and on == 828 and nsub == 630 and dec_ok,
+   f'B30 world: 828 games, best single rehearsal changes 0 times in {h[0]} and once in {h[1]}; Shapley top on the axis in {on}; {nsub} submodular, all with falling credits')
+th = json.load(open(os.path.join(RES, 'theory.json')))
+ok(th['random_worlds']['switch_hist'] == [1171, 297, 31, 1] and th['random_worlds']['shapley_on_axis'] == 1500 and th['b30_world']['switch_hist'] == [352, 476],
+   'random-world run: switches 0/1/2/3 in 1,171/297/31/1 of 1,500 games, Shapley top always on the axis (theory.json, matches text)')
+
+# ---------- Proposition 3 ----------
+c = Fr(7, 5)
+def offv(S):
+    h = lambda q: S >> q & 1
+    return Fr(h(0)) + c * (1 if (h(1) or (h(3) and h(4))) else 0) + c * (1 if (h(2) and (h(3) or h(4))) else 0)
+vF = [offv(S) for S in range(32)]
+phi = [Fr(0)] * 5
+for o in permutations(range(5)):
+    S = 0
+    for i in o: phi[i] += (vF[S | 1 << i] - vF[S]) / 120; S |= 1 << i
+ok(phi == [1, Fr(14, 15), Fr(14, 15), Fr(7, 15), Fr(7, 15)], 'Proposition 3: Shapley credits 1, 14/15, 14/15, 7/15, 7/15 at c = 7/5 (exact)')
+v = np.array([float(x) for x in vF]); pp = np.linspace(0, 1, 401); ps = np.array([psi(v, 5, q) for q in pp])
+ok(np.allclose(ps[:, 0], 1) and np.allclose(ps[:, 1], 1.4 * (1 - pp ** 2)) and np.allclose(ps[:, 2], 1.4 * (1 - (1 - pp) ** 2)) and np.allclose(ps[:, 3], 2.8 * pp * (1 - pp)),
+   'Proposition 3: psi_i = 1, psi_j = c(1 - p^2), psi_k = c(1 - (1 - p)^2), psi_d = 2cp(1 - p)')
+gap = (ps[:, 1:3].max(1) - ps[:, 0]).min()
+ok(abs(gap - 0.05) < 1e-12 and not np.any(ps.argmax(1) == 0) and all(vF[S | 1 << i] >= vF[S] for S in range(32) for i in range(5)),
+   'Proposition 3: the game is monotone and i is never the best single rehearsal (margin 3c/4 - 1 = 0.05 at p = 1/2)')
+ok(all(max(cc * (1 - q * q), cc * (1 - (1 - q) ** 2)) > 1 > 2 * cc / 3 for cc in (1.34, 1.4, 1.49) for q in np.linspace(0, 1, 101)),
+   'Proposition 3 holds for c in (4/3, 3/2) (spot values 1.34, 1.4, 1.49)')
+
+# ---------- Proposition 4 ----------
+mx = 0
+for _ in range(20):
+    n = int(rng.integers(2, 5)); v = rand_game(n); delta = 0.15; K = 4
+    pts = rng.uniform(0, 1 - delta, K); wts = rng.random(K); wts /= wts.sum(); i = int(rng.integers(n))
+    # exchangeable survival: enumerate survival sets under the mixture directly
+    gain = 0.0
+    for p, wk in zip(pts, wts):
+        for S in range(2 ** n):
+            pr_r = np.prod([(p + delta if j == i else p) if S >> j & 1 else (1 - (p + delta if j == i else p)) for j in range(n)])
+            pr_0 = np.prod([p if S >> j & 1 else 1 - p for j in range(n)]); gain += wk * (pr_r - pr_0) * v[S]
+    mx = max(mx, abs(gain - delta * sum(wk * psi(v, n, p)[i] for p, wk in zip(pts, wts))))
+ok(mx < 1e-12, f'Proposition 4: exchangeable survival with an unknown shared rate gives delta times the prior-averaged credit ({mx:.0e})')
+def beta_w(n, s, a, b): return math.exp(math.lgamma(s + a) + math.lgamma(n - 1 - s + b) - math.lgamma(n - 1 + a + b) - math.lgamma(a) - math.lgamma(b) + math.lgamma(a + b))
+def kz_w(n, j, al, be): return n * math.exp(math.lgamma(j + be - 1) + math.lgamma(n - j + al) - math.lgamma(n - 1 + al + be) - math.lgamma(al) - math.lgamma(be) + math.lgamma(al + be))
+ok(all(abs(beta_w(n, j - 1, a, b) * n - kz_w(n, j, b, a)) < 1e-12 for n in (3, 6, 9) for j in range(1, n + 1) for a, b in ((2, 5), (1, 16), (3.5, 1.2))),
+   'survival prior Beta(a, b) equals Kwon & Zou Beta(alpha = b, beta = a) weights; their Beta(16, 1) is a prior with mean 1/17')
+mx = 0
+for _ in range(10):
+    n = int(rng.integers(2, 6)); v = rand_game(n); a, b = rng.uniform(.6, 4, 2); x, w = np.polynomial.legendre.leggauss(60); u = (x + 1) / 2
+    dens = u ** (a - 1) * (1 - u) ** (b - 1) * w / 2; dens /= dens.sum()
+    sv = sum(dk * psi(v, n, uk) for uk, dk in zip(u, dens)); c_ = pc(n)
+    direct = np.array([sum(beta_w(n, c_[S], a, b) * (v[S | 1 << i] - v[S]) for S in range(2 ** n) if not S >> i & 1) for i in range(n)])
+    mx = max(mx, np.abs(sv - direct).max())
+ok(mx < 2e-3, f'Beta(a, b) prior gives coalition weights B(s + a, n - 1 - s + b)/B(a, b) (quadrature agreement {mx:.0e})')
+
+# ---------- Proposition 5 and Table 2 ----------
+ph = {q: math.degrees(math.acos(1 - 2 * q)) for q in (.1, .3, .5, .7, .9)}
+ok([round(ph[q], 2) for q in (.1, .3, .5, .7, .9)] == [36.87, 66.42, 90.0, 113.58, 143.13] and [round(math.sqrt(q), 3) for q in (.1, .3, .5)] == [0.316, 0.548, 0.707],
+   'theta phases 36.87, 66.42, 90, 113.58, 143.13 degrees and radii 0.316, 0.548, 0.707 (p = (1 - cos theta)/2 = r^2)')
+def gauss_beta(k, a, b):
+    """Nodes as roots of the degree-k orthogonal polynomial for the Beta(a, b) weight, built by Gram-Schmidt on exact moments."""
+    mom = lambda j: math.exp(math.lgamma(a + j) + math.lgamma(a + b) - math.lgamma(a) - math.lgamma(a + b + j))
+    G = np.array([[mom(i + j) for j in range(k)] for i in range(k)]); rhs = -np.array([mom(i + k) for i in range(k)])
+    coef = np.linalg.solve(G, rhs); x = np.sort(np.roots(np.r_[1, coef[::-1]]).real)
+    V = np.vander(x, k, increasing=True).T; w = np.linalg.solve(V, [mom(j) for j in range(k)]); return x, w
+want = {(1, 1): ([0.1127, 0.5, 0.8873], [0.278, 0.444, 0.278]), (2, 5): ([0.1109, 0.3433, 0.6367], [0.374, 0.526, 0.100]), (8, 12): ([0.2412, 0.4116, 0.5972], [0.226, 0.629, 0.145])}
+good = True
+for (a, b), (xw, ww) in want.items():
+    x, w = gauss_beta(3, a, b); good &= [round(t, 4) for t in x] == xw and [round(t, 3) for t in w] == ww
+x, w = gauss_beta(3, 1, 1)
+ok(good and np.allclose(x, [.5 - math.sqrt(15) / 10, .5, .5 + math.sqrt(15) / 10]) and np.allclose(w, [5 / 18, 4 / 9, 5 / 18]), 'Table 2 Gauss-Jacobi nodes and weights; uniform prior gives B25 levels 1/2 and 1/2 -+ sqrt(15)/10 with 5/18, 4/9, 5/18')
+e6 = e7 = 0
+for _ in range(5):
+    v = rand_game(6); x, w = gauss_beta(3, 2, 5); c_ = pc(6)
+    exact = np.array([sum(beta_w(6, c_[S], 2, 5) * (v[S | 1 << i] - v[S]) for S in range(64) if not S >> i & 1) for i in range(6)])
+    e6 = max(e6, np.abs(sum(wk * psi(v, 6, xk) for xk, wk in zip(x, w)) - exact).max())
+v = rand_game(7); c_ = pc(7); x, w = gauss_beta(3, 2, 5)
+exact = np.array([sum(beta_w(7, c_[S], 2, 5) * (v[S | 1 << i] - v[S]) for S in range(128) if not S >> i & 1) for i in range(7)])
+e7 = np.abs(sum(wk * psi(v, 7, xk) for xk, wk in zip(x, w)) - exact).max()
+ok(e6 < 1e-12 and e7 > 1e-6, f'three Gauss-Jacobi nodes are exact for six cues ({e6:.0e}) and not for seven ({e7:.1e})')
+
+# ---------- Section 4.2 ----------
+cnt = {}
+for q in (.1, .3, .5):
+    d = 0
+    for m in (2, 3, 4, 6):
+        N = m + 1; mats, semi = M.weight_matrices(N)
+        for s in (0, 1):
+            yi = M.y_info_table(M.y_noise_cov(m, 0, s))
+            for k in (0, .5):
+                for P in np.arange(1, 10) / 10:
+                    v, _ = M.values(yi, .25, P / (1 - P), k); ps = M.semivalue_matrix(N, q, semi) @ v; sh = mats['shapley'] @ v
+                    d += ps[np.argmax(sh)] < ps.max() - 1e-12
+    cnt[q] = d
+ok(cnt == {.1: 34, .3: 9, .5: 5}, 'Table 3 last row: exact Shapley and PSK-pi choose differently in 34, 9 and 5 of 144 conditions')
+S_ = json.load(open(os.path.join(RES, 'summary.json')))['theta']
+ok([S_[q]['point-paired']['budget5'] for q in ('0.1', '0.3', '0.5')] == [64, 64, 32] and [S_[q]['point-reuse']['budget5'] for q in ('0.1', '0.3', '0.5')] == [None, 512, 128]
+   and [S_[q]['permutation']['budget5'] for q in ('0.1', '0.3', '0.5')] == [None, 128, 128] and all(S_[q]['theta-sweep']['budget5'] is None for q in ('0.1', '0.3', '0.5'))
+   and [S_[q]['theta-sweep']['margin'][-1] for q in ('0.1', '0.3', '0.5')] == [0.176, 0.067, 0.065] and S_['0.1']['point-reuse']['margin'][-1] == 0.158 and S_['0.1']['permutation']['margin'][-1] == 0.157,
+   'Table 3 budgets 64/64/32 (paired), -/512/128 (shared), -/128/128 (orderings), sweep 0.176/0.067/0.065 at 512 (theta.npz summary)')
+
+# ---------- Proposition 6 and Table 4 ----------
+for mm in range(1, 7):
+    for p in (.05, .3, .7, 1.0):
+        direct = sum(math.comb(mm - 1, k) * p ** k * (1 - p) ** (mm - 1 - k) / ((k + 1) * (k + 2)) for k in range(mm))
+        assert abs(direct - M.y_retention_increment(mm, p)) < 1e-12
+ok(all(abs(M.y_retention_increment(2, p) - (0.5 - p / 3)) < 1e-12 for p in np.linspace(0.01, 1, 50)) and abs(M.y_retention_increment(3, 1) - 1 / 12) < 1e-12,
+   'g(p) = E[1/((k+1)(k+2))]: with two Y cues g = 1/2 - p/3; with three, g(1) = 1/12')
+pc2 = {P: 1.5 - 3 * P * P / (P + .25) for P in (.35, .4, .45, .5, .55, .6, .65)}
+ok([round(pc2[P], 3) for P in sorted(pc2)] == [0.888, 0.762, 0.632, 0.5, 0.366, 0.229, 0.092] and abs((1 + math.sqrt(7)) / 12 - 0.304) < 5e-4 and abs((1 + math.sqrt(3)) / 4 - 0.683) < 5e-4,
+   'Proposition 6: pi_c = 3/2 - 3P^2/(P + 1/4) gives 0.888 ... 0.092; valid for (1 + sqrt7)/12 = 0.304 < P < (1 + sqrt3)/4 = 0.683')
+ok([round(P * P / (P + .25), 3) for P in sorted(pc2)] == [0.204, 0.246, 0.289, 0.333, 0.378, 0.424, 0.469], "Table 4 A's credits 0.204 ... 0.469")
+def bis(m, P):
+    a = P * P / (P + .25); lo, hi = 1e-12, 1.0
+    for _ in range(100):
+        mid = (lo + hi) / 2; lo, hi = (mid, hi) if M.y_retention_increment(m, mid) > a else (lo, mid)
+    return lo
+ok([round(bis(3, P), 3) for P in (.3, .4, .5, .6)] == [0.676, 0.46, 0.279, 0.12] and round(bis(3, .45), 3) == 0.366 and round(.45 ** 2 / .7, 3) == 0.289,
+   'three Y cues: switches 0.676, 0.460, 0.279, 0.120 at P = 0.3 ... 0.6; Figure 1 switch 0.366 with A credit 0.289')
+mats4, _ = M.weight_matrices(4); v, _ = M.values(M.y_info_table(M.y_noise_cov(3, 0, 0)), .25, .45 / .55, 0)
+ok(abs((mats4['shapley'] @ v)[1] - 0.25) < 1e-12, "Figure 1: Shapley's Y credit is 1/4 with three Y cues")
+sh2 = []
+for P in sorted(pc2):
+    v, _ = M.values(M.y_info_table(M.y_noise_cov(2, 0, 0)), .25, P / (1 - P), 0); s3 = M.weight_matrices(3)[0]['shapley'] @ v
+    sh2.append('A' if s3[0] > s3[1:].max() + 1e-12 else ('Tie' if abs(s3[0] - s3[1:].max()) < 1e-12 else 'Y'))
+ok(sh2 == ['Y', 'Y', 'Y', 'Tie', 'A', 'A', 'A'], "Table 4 Shapley's choice Y, Y, Y, tie, A, A, A")
+# independent re-simulation of calibrated learners (new seed)
+rng2 = np.random.default_rng(777); pis = np.linspace(0, 1, 201); meds = {}; NL = 4000
+for P in (.4, .5, .6):
+    SigY = M.y_noise_cov(2, 0, 0); L = np.linalg.cholesky(SigY); e = rng2.standard_normal((NL, 40, 2)) @ L.T
+    yh = M.y_info_table(np.einsum('ntj,ntk->njk', e, e) / 40); sa = .25 * rng2.chisquare(40, NL) / 40; ur = rng2.chisquare(40, NL) / 40
+    vh, _ = M.values(yh, sa, P / (1 - P) * ur, 0.0)
+    # with two Y cues the learner's Y credit is linear in pi: (1 - pi) v(Yj) + pi [v(Y1Y2) - v(Yother)] (bits: A = 1, Y1 = 2, Y2 = 4)
+    vA = vh[:, 1]; y1 = (1 - pis[None]) * vh[:, [2]] + pis[None] * (vh[:, [6]] - vh[:, [4]]); y2 = (1 - pis[None]) * vh[:, [4]] + pis[None] * (vh[:, [6]] - vh[:, [2]])
+    ch = vA[:, None] > np.maximum(y1, y2); swp = np.where(ch.any(1), pis[ch.argmax(1)], 1.5); meds[P] = float(np.median(swp))
+ok(abs(meds[.4] - .87) < .015 and abs(meds[.5] - .615) < .015 and abs(meds[.6] - .35) < .015, f'Table 4 calibrated medians reproduced within 0.015 by 4,000 new learners: {meds}')
+bh = json.load(open(os.path.join(RES, 'behaviour.json')))['rows']; r2 = {r['P']: r for r in bh if r['m'] == 2}
+ok(round(r2[.35]['never_switch'], 2) == 0.48 and [round(x, 3) for x in r2[.5]['ci']] == [0.61, 0.62] and round(r2[.5]['learner_median'], 3) == 0.615 and round(r2[.45]['mean_credit_median'], 3) == 0.655
+   and [round(r2[P]['learner_median'], 3) for P in (.35, .4, .45, .5, .55, .6, .65)] == [0.995, 0.87, 0.745, 0.615, 0.485, 0.35, 0.215]
+   and [round(r2[P]['mean_credit_median'], 3) for P in (.35, .4, .45, .5, .55, .6, .65)] == [0.905, 0.78, 0.655, 0.525, 0.39, 0.258, 0.12]
+   and [round(r['learner_median'], 3) for r in bh if r['m'] == 3 and r['P'] in (.3, .4, .5, .6)] == [0.81, 0.565, 0.375, 0.21],
+   'Table 4 run values: medians 0.995 ... 0.215, mean-credit 0.905 ... 0.120, 48% never switch at P = 0.35; three cues 0.810, 0.565, 0.375, 0.210')
+
+# ---------- Section 6 ----------
+def greedy(v, n, b, lo, hi):
+    R = []
+    for _ in range(b): R.append(max((i for i in range(n) if i not in R), key=lambda i: Fset(v, n, R + [i], lo, hi)))
+    return R
+def oracle(v, n, b, lo, hi): return max(combinations(range(n), b), key=lambda R: Fset(v, n, list(R), lo, hi))
+mx = 0
+for _ in range(30):
+    n = int(rng.integers(2, 6)); v = rand_game(n); lo, hi = sorted(rng.random(2)); R = list(rng.choice(n, int(rng.integers(0, n)), replace=False)); x = [hi if j in R else lo for j in range(n)]
+    for i in range(n):
+        if i in R: continue
+        xa = list(x); xb = list(x); xa[i] = 1; xb[i] = 0
+        mx = max(mx, abs(Fset(v, n, R + [i], lo, hi) - Fset(v, n, R, lo, hi) - (hi - lo) * (mle(v, n, xa) - mle(v, n, xb))))
+ok(mx < 1e-12, f'Proposition 7: greedy marginal = (pi_hi - pi_lo) d f/d x_i at x_R (sequential PSK-pi) ({mx:.0e})')
+good = True
+for _ in range(30):
+    n = int(rng.integers(3, 6)); base = rand_game(n, monotone=True); i, j = 0, 1
+    v = base.copy()
+    for S in range(2 ** n):                       # plant dominance of 0 over 1: v(T + 0) >= v(T + 1)
+        if S >> 0 & 1 and not S >> 1 & 1: v[S] = max(v[S], v[S ^ 1 | 2] + rng.random())
+    if not all(v[T | 1] >= v[T | 2] for T in range(2 ** n) if not T & 3): continue
+    for _ in range(5):
+        lo, hi = sorted(rng.random(2)); R = [k for k in range(2, n) if rng.random() < .5]
+        good &= Fset(v, n, R + [0], lo, hi) >= Fset(v, n, R + [1], lo, hi) - 1e-12
+    for q in (0, .3, .7, 1): good &= psi(v, n, q)[0] >= psi(v, n, q)[1] - 1e-12
+ok(good, 'Lemma 8: planted dominance keeps rehearsing i at least as good as j at random rates, and every psi(p) ranks i above j')
+good = True
+for _ in range(100):
+    n = int(rng.integers(3, 6)); P0 = np.eye(1) * rng.uniform(.5, 2); H = rng.uniform(.2, 2, (n, 1)); Rn = np.diag(np.exp(rng.uniform(-1, 1, n)))
+    v = gauss_game(P0, H, Rn); order = list(np.argsort(-(H[:, 0] ** 2) / np.diag(Rn)))
+    for lo in (.1, .3, .5):
+        for b in (1, 2):
+            o = set(oracle(v, n, b, lo, .9)); good &= o == set(order[:b]) and set(greedy(v, n, b, lo, .9)) == o and set(np.argsort(-psi(v, n, lo))[:b]) == o
+            good &= set(np.argsort(-shapley_perm(v, n))[:b]) == o
+ok(good, 'single target with independent errors: oracle, greedy, top-b PSK-pi and top-b Shapley all choose the most precise cues (100 worlds)')
+good = True; cmin = 1
+for _ in range(25):
+    n = int(rng.integers(3, 6)); v = coverage_game(n); lo, hi = .2, .9
+    F = {R: Fset(v, n, list(R), lo, hi) for k in range(n + 1) for R in combinations(range(n), k)}
+    good &= all(F[tuple(sorted(R + (i,)))] - F[R] >= F[tuple(sorted(R + (i, j)))] - F[tuple(sorted(R + (j,)))] - 1e-12 for k in range(n - 1) for R in combinations(range(n), k) for i in range(n) for j in range(n) if i != j and i not in R and j not in R)
+    full = tuple(range(n)); cF = 1 - min((F[full] - F[tuple(k for k in full if k != i)]) / (F[(i,)] - F[()]) for i in range(n) if F[(i,)] > F[()] + 1e-12)
+    cv = 1 - min((v[2 ** n - 1] - v[2 ** n - 1 ^ 1 << i]) / v[1 << i] for i in range(n) if v[1 << i] > 1e-12); good &= cF <= cv + 1e-12
+    for b in (2, 3):
+        if b >= n: continue
+        g = Fset(v, n, greedy(v, n, b, lo, hi), lo, hi) - F[()]; o = Fset(v, n, list(oracle(v, n, b, lo, hi)), lo, hi) - F[()]
+        bound = 1 if cF < 1e-12 else (1 - (1 - cF / b) ** b) / cF; good &= g >= bound * o - 1e-12 and bound >= 1 - 1 / math.e - 1e-12
+ok(good, 'Theorem 10: F is submodular for submodular v, its curvature is at most v\'s, and greedy meets the Conforti-Cornuejols bound >= 1 - 1/e (25 games)')
+eps, s3 = 0.05, 0.5
+vc = gauss_game(np.eye(1), np.array([[1.], [0.], [1.]]), np.array([[1 + eps, 1, 0], [1, 1 + eps, 0], [0, 0, s3]]))
+ok(abs(vc[1] - 20 / 41) < 1e-12 and abs(vc[2]) < 1e-12 and abs(vc[4] - 2 / 3) < 1e-12 and round(vc[3], 3) == 0.911 and vc[3] - vc[1] - vc[2] > 0,
+   'suppressor example: v(C1) = 20/41, v(C2) = 0, v(C3) = 2/3, v(C1C2) = 0.911, so v is not submodular')
+rows = {}
+for lo in (.1, .3, .5):
+    e0 = Fset(vc, 3, [], lo, .9); rows[lo] = dict(psi=[round(t, 3) for t in psi(vc, 3, lo)], g=greedy(vc, 3, 2, lo, .9), o=sorted(oracle(vc, 3, 2, lo, .9)),
+                                                   g12=round(Fset(vc, 3, [0, 1], lo, .9) - e0, 3), g13=round(Fset(vc, 3, [0, 2], lo, .9) - e0, 3),
+                                                   share=(Fset(vc, 3, greedy(vc, 3, 2, lo, .9), lo, .9) - e0) / (Fset(vc, 3, sorted(oracle(vc, 3, 2, lo, .9)), lo, .9) - e0))
+ok(rows[.1]['psi'] == [0.487, 0.04, 0.623] and rows[.3]['psi'] == [0.47, 0.105, 0.522] and rows[.5]['psi'] == [0.434, 0.15, 0.401]
+   and rows[.1]['g'] == [2, 0] and rows[.3]['g'] == [2, 0] and rows[.5]['g'] == [0, 1] and all(rows[q]['o'] == [0, 1] for q in rows)
+   and [rows[q]['g12'] for q in (.1, .3, .5)] == [0.677, 0.471, 0.282] and [rows[q]['g13'] for q in (.1, .3, .5)] == [0.612, 0.422, 0.249]
+   and [round(rows[q]['share'], 3) for q in (.1, .3, .5)] == [0.904, 0.897, 1.0], 'Table 5: credits, greedy order, oracle pair, gains 0.677/0.471/0.282 and 0.612/0.422/0.249, shares 0.904, 0.897, 1')
+mu = json.load(open(os.path.join(RES, 'multi.json'))); bw = mu['b30_world']; rw = mu['random']
+ok(bw['records'] == 4374 and bw['greedy_exact'] == 4374 and bw['records'] - bw['topb_exact'] == 1031 and round(bw['topb_by_b']['2'], 3) == 0.222 and round(bw['topb_by_b']['3'], 3) == 0.334
+   and [round(bw['topb_by_lo'][k], 3) for k in ('0.1', '0.3', '0.5')] == [0.456, 0.243, 0.116] and bw['block_theorem_worlds'] == 324 and bw['worlds'] == 810 and bw['block_theorem_holds']
+   and bw['submodular_records'] == 3186 and round(bw['min_cc_bound'], 3) == 0.705 and bw['seq_identity_err'] < 1e-15,
+   'Section 6 B30-world run: greedy exact 4,374/4,374; top-b misses 1,031; regret 0.222/0.334 and 0.456/0.243/0.116; Theorem 9 covers 324 of 810; bound >= 0.705')
+ok(rw['all']['records'] == 10587 and round(rw['all']['greedy_fail'] * 100, 1) == 1.6 and round(rw['all']['topb_fail'] * 100, 1) == 28.4 and rw['dominance_total']['records'] == 2136
+   and rw['dominance_total']['greedy_fail'] == 0 and rw['dominance_total']['topb_fail'] == 0 and rw['submodular']['records'] == 1224 and round(rw['submodular']['greedy_fail'] * 100, 1) == 0.4
+   and round(rw['submodular']['topb_fail'] * 100, 1) == 15.7 and rw['nonsubmodular']['records'] == 9363 and round(rw['nonsubmodular']['greedy_fail'] * 100, 1) == 1.8
+   and round(rw['nonsubmodular']['topb_fail'] * 100, 1) == 30.1 and rw['bound_respected'] and round(rw['min_ratio_sub'], 3) == 0.958 and round(rw['all']['greedy_mean'], 3) == 0.003 and rw['all']['greedy_max'] > 1,
+   'Table 6: 10,587 combinations; greedy misses 1.6% (0% dominance-ordered, 0.4% submodular, 1.8% not); top-b 28.4/15.7/30.1%; worst greedy below random')
+
+# ---------- text consistency ----------
+need = ['Series B, Paper 31', '828', '352', '476', '630', '1,171, 297, 31 and 1', '0.366', '0.289', '14', '0.05', '4 × 10⁻¹⁶', '36.87°', '66.42°', '0.1127, 0.5, 0.8873',
+        '0.1109, 0.3433, 0.6367', '0.2412, 0.4116, 0.5972', '34 of 144', '9 of 144', '5 of 144', '0.888', '0.762', '0.632', '0.615 [0.610, 0.620]', '0.676, 0.460, 0.279 and 0.120',
+        '0.810, 0.565, 0.375 and 0.210', '1,031 of 4,374', '0.222', '0.334', '0.456, 0.243 and 0.116', '324 of 810', '486', '3,186', '0.705', '1,224', '0.958', '20/41', '0.911',
+        '0.904', '0.897', '2,136', '9,363', '10,587', '28.4%', '1.6%', 'P64–P79', 'pp. 307–318', '7(3), 251–274', '28(4), 547–565', '23(106), 221–230', '8780–8802', 'Beta(α = b, β = a)', '1/17']
+miss = [w for w in need if w not in TXT]
+ok(not miss, f'every checked number appears in the text (missing: {miss})')
+print(f'all {n_ok} checks pass')

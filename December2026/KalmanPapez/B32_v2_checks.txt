@@ -1,0 +1,317 @@
+"""B32 V2 checks. Independent of the author's experiment.py, which is kept unchanged in build/replication/.
+Python 3 + NumPy only. Every derivation and number in B32 V2 is recomputed here from first principles:
+Gaussian conditioning from covariance matrices, enumeration of survivor sets, exact sums over binomial outcomes,
+numerical integration over lifetime laws, and Monte Carlo for Theorem 2. Section 0 reruns the author's script.
+Usage: python3 -I B32_v2_checks.py   (prints one line per check, then 'all N checks pass')."""
+import os, sys, csv, math, subprocess, shutil, tempfile
+import numpy as np
+from fractions import Fraction as Fr
+from itertools import permutations, combinations
+from math import factorial, comb, lgamma
+
+HERE = os.path.dirname(os.path.abspath(__file__)); B = os.path.join(HERE, 'build')
+REP = os.path.join(B, 'replication'); SRC = os.path.join(B, 'src', 'B32.md')
+TXT = open(SRC, encoding='utf-8').read() if os.path.exists(SRC) else ''
+N = 0
+def ok(cond, msg):
+    global N
+    if not cond: print('FAIL', msg); sys.exit(1)
+    N += 1; print(f'{N:2d} ok  {msg}')
+def intext(*s):
+    miss = [x for x in s if x not in TXT]
+    return not miss, miss
+
+# ---------- 0. The author's script and its archived output ----------
+tmp = tempfile.mkdtemp(prefix='b32exp_'); shutil.copy(os.path.join(REP, 'experiment.py'), tmp)
+out = subprocess.run([sys.executable, '-I', 'experiment.py'], cwd=tmp, capture_output=True, text=True, check=True).stdout
+arch = open(os.path.join(REP, 'results.txt')).read()
+same = out == arch
+lines_o, lines_a = out.splitlines(), arch.splitlines()
+diff = [i for i, (x, y) in enumerate(zip(lines_o, lines_a)) if x != y]
+# with NumPy 2.3.5 the output is identical; other versions may change the binomial draws in the calibration block only
+ok(same or all(i >= len(lines_a) - 8 for i in diff),
+   f'author script reruns (NumPy {np.__version__}); identical output: {same}; differing lines all in the calibration block: {[lines_a[i] for i in diff]}')
+ok(lines_o[:21] == lines_a[:21], 'constants, 120-order check, all lifetime rows and both enumeration rows reproduce exactly on this NumPy')
+shutil.rmtree(tmp)
+
+# ---------- 1. Section 4.1: the Gaussian game from covariance matrices ----------
+P, r = 0.54, 0.25
+def reduction(S):
+    """Expected reduction in summed squared error for the state (X, Y) given the cues in S.
+    Cue 0 = landmark A on X (noise r); cues 1.. = signs on Y (unit noise). Prior cov diag(P, 1)."""
+    S = sorted(S)
+    if not S: return 0.0
+    Sig = np.diag([P, 1.0]); H = []; R = []
+    for c in S:
+        H.append([1, 0] if c == 0 else [0, 1]); R.append(r if c == 0 else 1.0)
+    H = np.array(H, float); R = np.diag(R)
+    K = Sig @ H.T @ np.linalg.inv(H @ Sig @ H.T + R)
+    return np.trace(Sig) - np.trace(Sig - K @ H @ Sig)
+a = P * P / (P + r)
+ok(abs(a - reduction({0})) < 1e-14 and f'{a:.6f}' == '0.369114', f'a = P²/(P + ¼) = {a:.6f} from conditioning')
+ok(abs(reduction({1}) - .5) < 1e-14 and abs(reduction({1, 2}) - 2 / 3) < 1e-14 and abs(reduction({1, 2, 3}) - .75) < 1e-14,
+   'k signs give k/(1 + k): first adds ½, second ⅙, third 1/12')
+ok(all(abs(reduction({0} | set(S)) - a - reduction(set(S))) < 1e-14 for S in ([], [1], [1, 2])), 'the game is additive across the two coordinates')
+thr = 1.5 - 3 * a
+ok(f'{thr:.6f}' == '0.392658' and all((a > .5 - p / 3) == (p > thr) for p in np.linspace(0, 1, 1001) if abs(p - thr) > 1e-9),
+   f'ψ_Y(p) = ½ − p/3 and A wins exactly when E_ν[p] > {thr:.6f}')
+
+# ---------- 2. Table 1 by enumerating survivor sets with the game above ----------
+def expected(x):
+    tot = 0.0
+    for bits in range(8):
+        S = {i for i in range(3) if bits >> i & 1}
+        pr = np.prod([x[i] if i in S else 1 - x[i] for i in range(3)]); tot += pr * reduction(S)
+    return tot
+def gains(rescue):
+    g = np.zeros(3)
+    for p in (.2, .8):
+        d = .2 * (1 - p) if rescue else .1; x = np.full(3, p)
+        for j in range(3):
+            y = x.copy(); y[j] += d; g[j] += .5 * (expected(y) - expected(x))
+    return g
+gc, gr = gains(False), gains(True)
+lifts = [(.2 * (1 - p)) for p in (.2, .8)]
+Enu = sum(l * p for l, p in zip(lifts, (.2, .8))) / sum(lifts)
+ok(np.allclose(lifts, [.16, .04]) and abs(np.mean(lifts) - .1) < 1e-15 and abs(Enu - .32) < 1e-15 and abs(.5 * (.2 + .8) + .1 - .6) < 1e-15,
+   'rescue lifts 0.16 / 0.04, mean lift 0.10 as for constant lift; E_ν[p] = 0.32; mean survival 0.50 → 0.60 under both')
+ok([f'{v:.5f}' for v in gc] == ['0.03691', '0.03333', '0.03333'] and [f'{v:.5f}' for v in gr] == ['0.03691', '0.03933', '0.03933'],
+   f'Table 1 gains: constant {gc.round(5)}, rescue {gr.round(5)}; winners A then sign')
+ok(gc[1] * 2 > gc[0], 'summing both signs’ scores would change the constant-lift decision (0.0667 > 0.0369)')
+shap_y = (.5 + 1 / 6) / 2
+ok(shap_y < a and (.5 - .5 / 3) < a and np.mean([.5 - p / 3 for p in (.2, .8)]) < a,
+   'fixed Shapley (1/3), mean-rate (1/3) and unweighted-distribution (1/3) scores all pick A under both schedules')
+ok(abs(lifts[0] / sum(lifts) - .8) < 1e-15, 'rescue spends four fifths of its effective benefit in the fragile state')
+
+# ---------- 3. Section 4.2 ----------
+rng = np.random.default_rng(2)
+mx = 0
+for _ in range(50):
+    k = rng.integers(2, 6); ps = rng.uniform(0, 1, k); w = rng.dirichlet(np.ones(k))
+    m = w @ ps; var = w @ ps ** 2 - m * m; d = 1 - ps
+    mx = max(mx, abs((w * d) @ ps / (w @ d) - (m - var / (1 - m))))
+ok(mx < 1e-12, f'rescue d = α(1 − p): E_ν[p] = m − Var(p)/(1 − m) on 50 random distributions ({mx:.0e})')
+vstar = (.5 - thr) * .5
+ok(f'{vstar:.6f}' == '0.053671' and abs(.5 - .09 / .5 - .32) < 1e-15, f'switch at m = ½ at variance {vstar:.6f}; the 0.2/0.8 mixture (variance 0.09) gives 0.32')
+
+# ---------- 4. Section 4.3 ----------
+psi3 = lambda p: sum(comb(2, k) * p ** k * (1 - p) ** (2 - k) * (reduction(set(range(1, k + 2))) - reduction(set(range(1, k + 1)))) for k in range(3))
+ok(all(abs(psi3(p) - (.5 - 2 * p / 3 + p * p / 4)) < 1e-13 for p in np.linspace(0, 1, 21)), 'third sign: marginal ½ − 2p/3 + p²/4 from conditioning')
+v1, v2 = psi3(.5), .5 * (psi3(.2) + psi3(.8))
+ok(f'{v1:.5f}' == '0.22917' and f'{v2:.5f}' == '0.25167' and v1 < .24 < v2, f'fixed rate {v1:.5f}, 50–50 mixture {v2:.5f}; a landmark worth 0.24 separates them')
+P24 = (.24 + math.sqrt(.24 ** 2 + 4 * .24 * .25)) / 2
+ok(abs(P24 ** 2 / (P24 + .25) - .24) < 1e-14 and f'{P24:.3f}' == '0.393', f'a landmark worth 0.24 needs residual variance P = {P24:.4f}')
+
+# ---------- 5. Section 5: exact finite extension, exponential lifetimes ----------
+g = lambda h: .5 - (1 - math.exp(-h)) / (6 * h)
+# direct: average over u of Pr(partner alive at T+u), T ~ Exp(1), by quadrature
+t = np.linspace(0, 40, 400001)
+def pr_alive(u): return np.trapezoid(np.exp(-t) * np.exp(-(t + u)), t)
+mx = max(abs((.5 - np.trapezoid([pr_alive(u) for u in np.linspace(0, h, 201)], np.linspace(0, h, 201)) / h / 3) - g(h)) for h in (.1, .5, 1, 2))
+ok(mx < 1e-6, f'G_Y(h)/h = ½ − (1 − e^(−h))/(6h) matches quadrature ({mx:.0e}); limit 1/3 = sign’s Shapley value')
+lo, hi = .01, 2.0
+for _ in range(100):
+    mid = (lo + hi) / 2; lo, hi = (mid, hi) if g(mid) < a else (lo, mid)
+ok(f'{lo:.5f}' == '0.50450' and g(.25) < a < g(1), f'crossover h = {lo:.5f}; landmark wins below, sign above')
+# Section 3.1 bound on this example: L = 1/3, event probability ½(1 − e^(−h))
+ok(all(abs(g(h) - 1 / 3) <= (1 / 3) * .5 * (1 - math.exp(-h)) + 1e-15 for h in np.linspace(.001, 5, 500)), '§3.1 bound holds on the exponential example for h in (0, 5]')
+
+# ---------- 6. Table 2 against exact values by integration ----------
+s = 2 / math.sqrt(math.pi)
+laws = {'exponential': (lambda x: np.exp(-x), lambda x: np.exp(-x)),
+        'weibull2': (lambda x: 2 * x / s ** 2 * np.exp(-(x / s) ** 2), lambda x: np.exp(-(x / s) ** 2)),
+        'unequal': (lambda x: np.exp(-x), lambda x: np.exp(-x / 2))}
+tt = np.linspace(0, 14, 140001)
+def prgt(law, u): f, S = laws[law]; return np.trapezoid(f(tt) * S(tt + u), tt)
+def exact(law, h):
+    if law == 'tied': return .5
+    if law == 'shared':   # difference of the two lifetimes is Laplace with scale ½
+        ov = .5 if h == 0 else (1 - math.exp(-2 * h) * (1 + 2 * h)) / (4 * h) + math.exp(-2 * h) / 2
+    elif h == 0: ov = prgt(law, 0)
+    else:
+        u = np.linspace(0, h, 201); ov = np.trapezoid([prgt(law, x) for x in u], u) / h
+    return .5 - ov / 3
+rows = list(csv.reader(open(os.path.join(REP, 'lifetimes.csv'))))[1:]
+zs = []; EX = {}
+for law, h, val, se, _ in rows:
+    h, val, se = float(h), float(val), float(se); e = exact(law, h); EX[(law, h)] = e
+    zs.append(0 if se == 0 else (val - e) / se)
+ok(max(abs(z) for z in zs) < 3, f'all 30 lifetime estimates lie within {max(abs(z) for z in zs):.2f} SE of exact values by integration')
+shown = {(l, h): float(v) for l, h, v, se, _ in [(r_[0], float(r_[1]), r_[2], r_[3], 0) for r_ in rows] if h in (0, .1, 1)}
+t2 = {'exponential': ('0.33332', '0.34138', '0.39452'), 'weibull2': ('0.33326', '0.34251', '0.41264'), 'shared': ('0.33344', '0.34906', '0.42794'),
+      'unequal': ('0.27767', '0.28318', '0.32516'), 'tied': ('0.50000', '0.50000', '0.50000')}
+ok(all(f'{shown[(l, h)]:.5f}' == t2[l][i] for l in t2 for i, h in enumerate((0, .1, 1))), 'Table 2 entries equal lifetimes.csv to five places')
+ses = [float(r_[3]) for r_ in rows if float(r_[1]) in (0, .1, 1)]
+ok(max(ses) < .00019, f'largest standard error among Table 2 entries {max(ses):.6f} < 0.00019')
+ok(abs(exact('unequal', 0) - 5 / 18) < 1e-9 and abs(prgt('unequal', 0) - 2 / 3) < 1e-9, 'unequal law: partner outlasts with probability 2/3, limit 5/18')
+ok(abs(s * math.gamma(1.5) - 1) < 1e-15, 'Weibull shape 2 scaled to mean one: scale 2/√π')
+t2x = {l: tuple(f'{EX[(l, h)]:.5f}' for h in (0, .1, 1)) for l in t2}
+ok(t2x['exponential'] == ('0.33333', '0.34140', '0.39465') and t2x['shared'] == ('0.33333', '0.34894', '0.42794')
+   and t2x['weibull2'] == ('0.33333', '0.34257', '0.41264') and t2x['unequal'] == ('0.27778', '0.28324', '0.32512'),
+   f'exact column added in V2 Table 2: {t2x}')
+
+# crossovers quoted in the Figure 1 caption
+def cross(fun, lo=.05, hi=1.5):
+    for _ in range(60):
+        m_ = (lo + hi) / 2; lo, hi = (m_, hi) if fun(m_) < a else (lo, m_)
+    return lo
+cw = cross(lambda x: exact('weibull2', x)); cs = cross(lambda x: exact('shared', x))
+ok(f'{cw:.2f}' == '0.40' and f'{cs:.2f}' == '0.25' and abs(exact('shared', .3) - g(.6)) < 1e-12,
+   f'Figure 1: Weibull and shared curves cross the landmark at h = {cw:.3f} and {cs:.3f} (shared law equals the exponential one at twice the extension)')
+
+# ---------- 7. Theorem 2 and §3.1 by Monte Carlo with correlated exchangeable lifetimes ----------
+n = 4; v = np.random.default_rng(7).normal(size=2 ** n); v[0] = 0
+def shapley(v, n):
+    phi = np.zeros(n)
+    for order in permutations(range(n)):
+        S = 0
+        for i in order: phi[i] += v[S | 1 << i] - v[S]; S |= 1 << i
+    return phi / factorial(n)
+phi = shapley(v, n)
+def gain_mc(i, h, M, rng):
+    T = rng.exponential(size=(M, n)) + 3 * rng.exponential(size=(M, 1))   # common delay: correlated, exchangeable, no ties
+    Ti = T[:, i]; tot = np.zeros(M)
+    # piecewise integration of Δ_i v over [Ti, Ti + h)
+    others = np.where(np.arange(n) != i)[0]
+    ev = np.sort(np.clip(T[:, others], Ti[:, None], Ti[:, None] + h), axis=1)
+    edges = np.concatenate([Ti[:, None], ev, (Ti + h)[:, None]], axis=1)
+    for k in range(edges.shape[1] - 1):
+        mid = (edges[:, k] + edges[:, k + 1]) / 2; S = np.zeros(M, int)
+        for j in others: S |= (T[:, j] > mid).astype(int) << j
+        tot += (edges[:, k + 1] - edges[:, k]) * (v[S | 1 << i] - v[S])
+    return tot / h
+rng = np.random.default_rng(32)
+est = np.array([gain_mc(i, 1e-6, 200000, rng).mean() for i in range(n)])
+ok(np.abs(est - phi).max() < 0.01, f'Theorem 2: small extension with a common delay recovers Shapley on a random 4-trace game (max error {np.abs(est - phi).max():.4f})')
+h = .5; okb = True
+for i in range(n):
+    gi = gain_mc(i, h, 200000, rng)
+    T = None
+    L = max(v[S | 1 << i] - v[S] for S in range(2 ** n) if not S >> i & 1) - min(v[S | 1 << i] - v[S] for S in range(2 ** n) if not S >> i & 1)
+    r2 = np.random.default_rng(100 + i); T = r2.exponential(size=(400000, n)) + 3 * r2.exponential(size=(400000, 1))
+    oth = [j for j in range(n) if j != i]; pe = np.mean(np.any((T[:, oth] > T[:, [i]]) & (T[:, oth] <= T[:, [i]] + h), axis=1))
+    okb &= abs(gi.mean() - phi[i]) <= L * pe + 0.01
+ok(okb, '§3.1: |G(h)/h − φ| ≤ L·Pr(another loss in the extension) for all four traces at h = 0.5')
+w = np.array([factorial(k) * factorial(n - 1 - k) / factorial(n) for k in range(n)])
+ok(abs(sum(comb(n - 1, k) * w[k] for k in range(n)) - 1) < 1e-15, 'Shapley weights k!(n − 1 − k)!/n! sum to one over partner sets')
+
+# ---------- 8. Section 3.2 ----------
+def psi_at(v, n, i, p):
+    return sum(p ** bin(S).count('1') * (1 - p) ** (n - 1 - bin(S).count('1')) * (v[S | 1 << i] - v[S]) for S in range(2 ** n) if not S >> i & 1)
+nodes = [.5 - 1 / math.sqrt(12), .5 + 1 / math.sqrt(12)]
+mx4 = mx5 = 0; rr = np.random.default_rng(3)
+for _ in range(20):
+    for nn in (2, 3, 4, 5):
+        vv = rr.normal(size=2 ** nn); vv[0] = 0; ph = shapley(vv, nn)
+        two = np.array([.5 * sum(psi_at(vv, nn, i, p) for p in nodes) for i in range(nn)])
+        if nn <= 4: mx4 = max(mx4, np.abs(two - ph).max())
+        else: mx5 = max(mx5, np.abs(two - ph).max())
+ok(mx4 < 1e-12 and mx5 > 1e-3, f'two equal rates ½ ± 1/√12 reproduce Shapley for all random games up to four cues ({mx4:.0e}) and not at five ({mx5:.3f})')
+ok(all(abs(.5 * sum(p ** k for p in nodes) - 1 / (k + 1)) < 1e-15 for k in range(4)) and abs(.5 * sum(p ** 4 for p in nodes) - .2) > 1e-3,
+   'their moments equal 1/(k + 1) for k = 0…3 only')
+# necessity game: i and k named partners jointly
+nn = 4; okn = True
+for k in range(nn):
+    K = sum(1 << j for j in range(1, k + 1)); vv = np.array([1.0 if (S & 1) and (S & K) == K else 0 for S in range(2 ** nn)])
+    okn &= abs(shapley(vv, nn)[0] - 1 / (k + 1)) < 1e-12 and all(abs(psi_at(vv, nn, 0, p) - p ** k) < 1e-12 for p in (.3, .7))
+ok(okn, 'necessity game (i with k named partners): ψ = p^k and Shapley value 1/(k + 1)')
+
+# ---------- 9. Proposition 1 and §2.2 on a discrete world with dependent rescue ----------
+rr = np.random.default_rng(5); n = 3; vz = {z: rr.normal(size=2 ** n) for z in range(3)}
+pz, wz = np.array([.2, .5, .3]), np.array([1.0, .5, 2.0])
+# joint law per z: partners and rescue may depend on each other through a hidden state h
+def joint(z, i):
+    """yield (prob, B_i, R_i, S) for cue i; hidden h in {0,1} makes partners and rescue dependent."""
+    for hh, ph in ((0, .4), (1, .6)):
+        q = [.3 + .4 * hh, .6 - .3 * hh, .5][:n]
+        for bits in range(2 ** n):
+            if bits >> i & 1: continue
+            prS = np.prod([q[j] if bits >> j & 1 else 1 - q[j] for j in range(n) if j != i])
+            for Bi, Ri, pr in ((0, 0, .5 - .2 * hh), (0, 1, .2 + .3 * hh), (1, 1, .3 - .1 * hh)):
+                yield ph * prS * pr, Bi, Ri, bits
+ok1 = True
+for i in range(n):
+    direct = sum(pz[z] * wz[z] * sum(pr * (Ri - Bi) * (vz[z][S | 1 << i] - vz[z][S]) for pr, Bi, Ri, S in joint(z, i)) for z in range(3))
+    form = 0
+    for z in range(3):
+        d = sum(pr for pr, Bi, Ri, S in joint(z, i) if Ri > Bi)
+        cond = sum(pr * (vz[z][S | 1 << i] - vz[z][S]) for pr, Bi, Ri, S in joint(z, i) if Ri > Bi) / d
+        form += pz[z] * wz[z] * d * cond
+    ok1 &= abs(direct - form) < 1e-12
+ok(ok1, 'Proposition 1: E[w(R − B)Δv] = E[w d E{Δv | R > B}] with rescue and partners dependent')
+# §2.2: independence → ∫ψ dν with ν weighted by w d
+ok2 = True; v0 = rr.normal(size=2 ** n)
+pp, dd = np.array([.2, .5, .9]), np.array([.1, .3, .05])
+for i in range(n):
+    G = sum(pz[z] * wz[z] * dd[z] * psi_at(v0, n, i, pp[z]) for z in range(3)); D = (pz * wz * dd).sum()
+    nu = pz * wz * dd / D; ok2 &= abs(G / D - sum(nu[z] * psi_at(v0, n, i, pp[z]) for z in range(3))) < 1e-14
+ok(ok2, '§2.2: G/D = ∫ψ dν with ν(A) = E[wd 1{p ∈ A}]/D')
+lam, T_ = 1.3, 2.0; u = np.random.default_rng(9).uniform(0, T_, 400000); p_ = np.exp(-lam * u)
+edges = np.linspace(math.exp(-lam * T_), 1, 21); hist, _ = np.histogram(p_, edges, density=True); cen = (edges[1:] + edges[:-1]) / 2
+dens = 1 / (lam * T_ * cen)
+ok(np.abs(hist / dens - 1).max() < 0.03 and abs(np.log(1 / math.exp(-lam * T_)) / (lam * T_) - 1) < 1e-15,
+   'uniform delay with p = e^(−λt) gives density 1/(λTp) on [e^(−λT), 1] (histogram within 3%; integrates to one)')
+
+# ---------- 10. Table 3: exact probabilities and the −p(1 − p)/(3n) bias ----------
+def binpmf(n, p):
+    k = np.arange(n + 1); lg = np.array([lgamma(n + 1) - lgamma(i + 1) - lgamma(n - i + 1) for i in k])
+    return np.exp(lg + k * np.log(p) + (n - k) * np.log1p(-p))
+def exact_acc(n, rescue):
+    terms = []
+    for p in (.2, .8):
+        q = p + (.2 * (1 - p) if rescue else .1); x = np.arange(n + 1) / n
+        X, Y = np.meshgrid(x, x, indexing='ij'); terms.append((((Y - X) * (a - .5 + X / 3)).ravel(), np.outer(binpmf(n, p), binpmf(n, q)).ravel()))
+    (u1, w1), (u2, w2) = terms; o = np.argsort(u2); u2s = u2[o]; c2 = np.concatenate([[0], np.cumsum(w2[o])])
+    if rescue: return (w1 * c2[np.searchsorted(u2s, -u1, side='left')]).sum()
+    return (w1 * (c2[-1] - c2[np.searchsorted(u2s, -u1, side='right')])).sum()
+cal = list(csv.reader(open(os.path.join(REP, 'calibration.csv'))))[1:]
+EXA = {}; zmax = 0
+for nn_, resc, sc, _ in cal:
+    nn_ = int(nn_); resc = resc == 'True'; e = exact_acc(nn_, resc); EXA[(nn_, resc)] = e
+    se = math.sqrt(max(e * (1 - e), 1e-12) / 20000); zmax = max(zmax, abs(float(sc) - e) / se)
+ok(zmax < 3, f'Table 3 simulation frequencies lie within {zmax:.2f} Monte Carlo SE of exact probabilities')
+t3x = [f'{100 * EXA[(k, rr_)]:.1f}' for k in (40, 160, 640, 2560) for rr_ in (False, True)]
+ok(t3x == ['67.5', '67.5', '85.9', '77.5', '98.7', '92.5', '100.0', '99.8'], f'exact accuracies added in V2 Table 3: {t3x}')
+ok(max(math.sqrt(e * (1 - e) / 20000) for e in EXA.values()) < .0034, 'largest Monte Carlo SE in Table 3 below 0.34 percentage points')
+# exact expectation of the per-cell margin vs the bias formula
+okbias = True
+for n_ in (5, 40, 160):
+    for p in (.2, .8):
+        q = p + .1; x = np.arange(n_ + 1) / n_; X, Y = np.meshgrid(x, x, indexing='ij'); W = np.outer(binpmf(n_, p), binpmf(n_, q))
+        Em = (W * (Y - X) * (a - .5 + X / 3)).sum(); true = (q - p) * (a - .5 + p / 3)
+        okbias &= abs(Em - true + p * (1 - p) / (3 * n_)) < 1e-12
+        corr = (binpmf(n_, p) * x * (1 - x)).sum() / (3 * (n_ - 1))
+        okbias &= abs(corr - p * (1 - p) / (3 * n_)) < 1e-12
+ok(okbias, 'shared baseline shifts the expected margin by exactly −p(1 − p)/(3n); adding p̂(1 − p̂)/[3(n − 1)] removes it')
+
+# ---------- 11. Section 7 and Section 8.1 ----------
+th = [math.degrees(math.acos(1 - 2 * p)) for p in (.2, .8)]
+ok([f'{x:.2f}' for x in th] == ['53.13', '126.87'] and abs((1 - math.cos(math.radians(th[0]))) / 2 - .2) < 1e-12, 'half-cycle map p = (1 − cos θ)/2: 53.13° and 126.87°; weights 50:50 → 80:20')
+Hm = np.random.default_rng(11)
+okk = True
+for _ in range(20):
+    A_ = Hm.normal(size=(4, 4)); Ps = A_ @ A_.T; Hr = Hm.normal(size=(1, 4)); rv = Hm.uniform(.1, 2)
+    post = Ps - Ps @ Hr.T @ Hr @ Ps / ((Hr @ Ps @ Hr.T).item() + rv)
+    okk &= abs(np.trace(Ps) - np.trace(post) - float(np.sum((Ps @ Hr.T) ** 2)) / ((Hr @ Ps @ Hr.T).item() + rv)) < 1e-10
+ok(okk, '§7.1: scalar Kalman update reduces total variance by ‖P_S Hᵀ‖²/(H P_S Hᵀ + r) (20 random systems)')
+pg = np.linspace(0, 1, 200001)
+ok(abs(np.trapezoid(2 * (1 - pg), pg) - 1) < 1e-9 and abs(np.trapezoid(pg * 2 * (1 - pg), pg) - 1 / 3) < 1e-9,
+   '§8.1: uniform p with d ∝ 1 − p gives effective density 2(1 − p) with mean 1/3')
+ok((2 * pg * (1 - pg)).max() <= .5 + 1e-15, '§8.1: 2p(1 − p) ≤ ½, so no mixture of common rates samples exactly one of two partners')
+# 120 orders vs 3-node quadrature, exact rationals
+vq = [Fr(int(x), 7) for x in np.random.default_rng(13).integers(-20, 20, 32)]
+phiq = [Fr(0)] * 5
+for order in permutations(range(5)):
+    S = 0
+    for i in order: phiq[i] += vq[S | 1 << i] - vq[S]; S |= 1 << i
+phiq = [x / 120 for x in phiq]
+gl_x, gl_w = np.polynomial.legendre.leggauss(3)
+quad = [sum(b / 2 * psi_at(np.array([float(x) for x in vq]), 5, i, (xx + 1) / 2) for xx, b in zip(gl_x, gl_w)) for i in range(5)]
+ok(max(abs(float(phiq[i]) - quad[i]) for i in range(5)) < 1e-12, 'all 120 orders of a five-cue game equal three-node Gauss–Legendre quadrature of ψ')
+
+# ---------- 12. Text of V2 ----------
+if TXT:
+    good, miss = intext('0.369114', '0.392658', '0.053671', '0.22917', '0.25167', '0.50450', '53.13°', '126.87°', 'P64–P79', 'pp. 307–318',
+                        '21(11), 1609–1617', '186(7), 1369–1381.e17', '82(1), 35–45', 'Series B, Paper 31, V1', 'Series B, Paper 30, V1', 'NumPy 2.3.5', 'B32_v2_checks.py')
+    ok(good, f'V2 text carries the checked numbers and reference formats (missing: {miss})')
+print(f'all {N} checks pass')
