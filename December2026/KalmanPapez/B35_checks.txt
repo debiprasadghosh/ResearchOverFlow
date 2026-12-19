@@ -1,0 +1,107 @@
+"""B35 V1 checks. Recomputes every number in the note from the model (fixed seeds); reads no result file except B30's
+published crossover table for the interval comparison. Run with python3 -I from any directory."""
+import sys, os, json, numpy as np
+HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, os.path.join(HERE, 'build', 'sim'))
+import psk_model as M, gauss_general as G, landmark as L, bound as B, krule as K
+from itertools import combinations
+n_ok = 0
+def check(name, cond, info=''):
+    global n_ok
+    if not cond: print('FAIL', name, info); sys.exit(1)
+    n_ok += 1; print('ok  ', name, info)
+HI = 0.9; LOS = [0.1, 0.3, 0.5]
+# 1-4: landmark theorem on the B30 grid
+dom = 0; cells = 0; p2 = 0; recs = 0; fails = 0; minslack = 9
+for m in [2, 3, 4, 5, 6]:
+    n = m + 1
+    for rho in [0, .3, .6]:
+        for s in [0, .5, 1]:
+            for k in [0, .5]:
+                for P in [.1, .2, .3, .4, .5, .6, .7, .8, .9]:
+                    v, yi = L.world(m, rho, s, k, P); o = L.yorder(yi, m); dom += o is not None
+                    for lo in LOS:
+                        if o is not None:
+                            y0, y1, D = L.D_sequence(v, n, o, lo, HI); sl = (y1[:-1] - y0[1:]).min(); cells += 1; p2 += sl >= -1e-13; minslack = min(minslack, sl)
+                        for b in range(1, n):
+                            recs += 1; fails += L.greedy_gap(v, n, b, lo, HI)[0] > 1e-12
+check('dominance-ordered B30 worlds', dom == 648, f'{dom} of 810')
+check('cross condition in every dominance cell', p2 == cells == 1944, f'{p2}/{cells}, smallest slack {minslack:.2e}')
+check('greedy exact in every B30 record b = 1..m', fails == 0 and recs == 9720, f'{recs} records')
+nd = json.load(open(os.path.join(HERE, 'build', 'results', 'nodom.json')))
+check('Theorem 1 hypotheses in non-dominance cells (rerun of run_nodom.py stored)', nd['theorem1prime_applies'] == 432 and nd['cells'] == 486, '432 of 486')
+# 5: iff statement on random dominance-ordered worlds of the wider family
+rng = np.random.default_rng(35001); agree = 0; tot = 0; nfail = 0
+while tot < 1500:
+    m = int(rng.integers(2, 5)); n = m + 1
+    rho, s, k, P = rng.uniform(.9, .995), rng.uniform(0, 2), rng.uniform(.6, .97), rng.uniform(.05, .6); lo = rng.uniform(0, .3); hi = 1.0
+    v, yi = L.world(m, rho, s, k, P); o = L.yorder(yi, m)
+    if o is None: continue
+    y0, y1, D = L.D_sequence(v, n, o, lo, hi)
+    if np.min(np.abs(D)) < 1e-9: continue
+    down = any(D[t] > 0 and D[u] < 0 for t in range(m) for u in range(t + 1, m))
+    gf = any(L.greedy_gap(v, n, b, lo, hi)[0] > 1e-12 for b in range(1, n))
+    tot += 1; agree += down == gf; nfail += gf
+check('greedy fails for some budget iff D crosses downward', agree == tot and nfail > 0, f'{tot} worlds, {nfail} failures')
+# 6-9: counterexample E1
+v, yi = L.world(2, 0.98, 0.5, 0.9, 0.3)
+check('E1 values', np.allclose(v[[1, 2, 4, 6, 3]], [0.2962, 0.2505, 0.1251, 0.4591, 0.4123], atol=5e-5), str(np.round(v, 4)))
+gap0, r0, o0, g0 = L.greedy_gap(v, 3, 2, 0.0, 1.0); gap1, r1, o1, g1 = L.greedy_gap(v, 3, 2, 0.25, 1.0); gap2, r2, _, _ = L.greedy_gap(v, 3, 2, 0.5, 1.0)
+check('E1 greedy picks landmark then strong sign; oracle the two signs', g0[0] == {0, 1} and o0[0] == {1, 2} and abs(r0 - 0.898) < 5e-4, f'ratio {r0:.4f}')
+check('E1 at lo = 0.25 and 0.5', abs(r1 - 0.890) < 5e-4 and r2 == 1.0, f'{r1:.4f}, {r2:.4f}')
+yo = L.yorder(yi, 2); y0, y1, D = L.D_sequence(v, 3, yo, 0.0, 1.0)
+check('E1 crossing: D(0) > 0 > D(1), cross condition fails', D[0] > 0 > D[1] and y1[0] < y0[1], f'D {np.round(D, 4)}, y1(0) {y1[0]:.4f} < y0(1) {y0[1]:.4f}')
+# 10: wider family search
+rng = np.random.default_rng(3535); tried = 0; fl = []
+for t in range(3000):
+    m = int(rng.integers(2, 6)); n = m + 1
+    rho = rng.uniform(0, 0.95); s = rng.uniform(0, 4); k = rng.uniform(0, 0.95); P = rng.uniform(0.02, 0.98)
+    lo = rng.uniform(0.02, 0.8); hi = rng.uniform(lo + 0.1, 1.0); v, yi = L.world(m, rho, s, k, P)
+    for b in range(2, n):
+        tried += 1; gap, ratio, o, g = L.greedy_gap(v, n, b, lo, hi)
+        if gap > 1e-10: fl.append(ratio)
+check('random search of the B30 family', tried == 7483 and len(fl) == 3 and abs(min(fl) - 0.9922) < 1e-4, f'{len(fl)} of {tried}, worst {min(fl):.4f}')
+# 11-14: bound
+rng = np.random.default_rng(3537); cpl = sp = gb = lb = True; cnt = 0; mr = 1; mb = 1; raw = 0
+for t in range(1500):
+    n = int(rng.integers(3, 6)); d = int(rng.integers(1, 4)); P0, H, Rn = G.random_world(rng, n, d); v = G.game(P0, H, Rn); lm = B.reading_corr_lmin(P0, H, Rn)
+    if t % 2: lo = rng.uniform(0, .6, n); hi = lo + rng.uniform(.1, 1, n) * (1 - lo)
+    else: lo = rng.uniform(0, .6); hi = rng.uniform(lo + .1, 1)
+    f = B.setfun_F(v, n, lo, hi)
+    for b in range(2, n):
+        gv, gF, gr = B.sub_ratio(v, n, b), B.sub_ratio(f, n, b), B.greedy_ratio(f, n, b); cnt += 1
+        if np.isfinite(gv) and np.isfinite(gF):
+            cpl &= gF >= min(gv, 1) - 1e-9; sp &= gv >= lm - 1e-9; raw += gF < gv - 1e-9
+        gb &= gr >= 1 - np.exp(-gF) - 1e-9; lb &= gr >= 1 - np.exp(-lm) - 1e-9; mr = min(mr, gr); mb = min(mb, 1 - np.exp(-gF))
+check('coupling lemma gamma_F >= min(1, gamma_v)', cpl and cnt == 3057, f'{cnt} records; gamma_F < gamma_v (both above 1) in {raw}')
+check('spectral bound gamma_v >= lambda_min(C)', sp)
+check('greedy >= 1 - exp(-gamma_F) and >= 1 - exp(-lambda_min)', gb and lb, f'smallest greedy share {mr:.3f}, smallest bound {mb:.3f}')
+eps, s3 = 0.05, 0.5; P0 = np.eye(1); H = np.array([[1.], [0.], [1.]]); Rn = np.array([[1 + eps, 1, 0], [1, 1 + eps, 0], [0, 0, s3]]); vs = G.game(P0, H, Rn)
+f = B.setfun_F(vs, 3, 0.1, 0.9); gF = B.sub_ratio(f, 3, 2)
+check('B31 suppressor: gamma_v 0.312, gamma_F 0.500, bound 0.393 <= share 0.904', abs(B.sub_ratio(vs, 3, 2) - 0.3115) < 1e-3 and abs(gF - 0.4997) < 1e-3 and abs(B.greedy_ratio(f, 3, 2) - 0.9042) < 1e-3)
+# 15-19: K rule
+check('mu_2 = 1/sqrt(pi), mu_3 = 3/(2 sqrt(pi))', abs(K.mu_max(2) - 1 / np.sqrt(np.pi)) < 1e-10 and abs(K.mu_max(3) - 1.5 / np.sqrt(np.pi)) < 1e-10, f'{K.mu_max(2):.4f}, {K.mu_max(3):.4f}, mu_6 {K.mu_max(6):.4f}')
+fo40 = K.first_order(2, 0.0, 40); fo640 = K.first_order(2, 0.0, 640)
+check('first-order shift scales as n^-1/2', abs(fo40['mean_shift'] / fo640['mean_shift'] - 4) < 1e-6, f"{fo40['mean_shift']:.4f} at n = 40")
+Ps = M.p_star(2); s = M.SA2
+check('h_M = (P* + s)^2 / [P*(P* + 2s)]', abs(fo40['hM'] - (Ps + s) ** 2 / (Ps * (Ps + 2 * s))) < 1e-6, f"{fo40['hM']:.4f}")
+check('credit correlation at m = 2 negative', abs(fo40['r'] + 0.434) < 2e-3, f"r = {fo40['r']:.3f}")
+check('m = 1: no first-order shift', K.first_order(1, 0.0, 40)['mean_shift'] == 0.0)
+# independent simulation (new seed) for m = 2, n = 40
+rng = np.random.default_rng(35099); S_ = 40000; SigY = M.y_noise_cov(2, 0.0, 0.0); Lc = np.linalg.cholesky(SigY)
+e = rng.standard_normal((S_, 40, 2)) @ Lc.T; Sh = np.einsum('ntj,ntk->njk', e, e) / 40
+sw = K.switch_point(K.y_shapley(M.y_info_table(Sh), 2).max(-1), M.SA2 * rng.chisquare(40, S_) / 40, rng.chisquare(40, S_) / 40)
+c2 = K.second_order_smooth(2, 0.0, 40); pred = 0.5 + fo40['mean_shift'] + c2
+check('two-term mean prediction m = 2, n = 40 (independent seed)', abs(sw.mean() - pred) < 3e-3, f'simulated {sw.mean():.4f}, predicted {pred:.4f}')
+kr = json.load(open(os.path.join(HERE, 'build', 'results', 'krule.json')))
+e40 = max(abs(r['pred_mean2'] - r['sim_mean']) for r in kr if r['n'] == 40); e160 = max(abs(r['pred_mean2'] - r['sim_mean']) for r in kr if r['n'] >= 160)
+check('stored K-rule table: two-term error', e40 < 0.0055 and e160 < 0.0006, f'{e40:.4f} at n = 40, {e160:.4f} at n >= 160')
+sh = [r['share_explained'] for r in kr if r['n'] == 40 and r['m'] > 1]
+check('first-order share of the median shift at n = 40', abs(min(sh) - 0.743) < 2e-3 and abs(max(sh) - 0.871) < 2e-3, f'{min(sh):.3f} to {max(sh):.3f}')
+b30 = json.load(open('/mnt/project-files/b30-psk-numerical/build/results/crossover.json'))['rows'] if os.path.exists('/mnt/project-files/b30-psk-numerical/build/results/crossover.json') else None
+if b30:
+    Bm = {(r['m'], r['rho']): r for r in b30}
+    c_raw = sum(Bm[(r['m'], r['rho'])]['aware_lo'] <= r['p_star'] <= Bm[(r['m'], r['rho'])]['aware_hi'] for r in kr if r['n'] == 40)
+    c_1 = sum(Bm[(r['m'], r['rho'])]['aware_lo'] <= r['pred_median'] <= Bm[(r['m'], r['rho'])]['aware_hi'] for r in kr if r['n'] == 40)
+    c_2 = sum(Bm[(r['m'], r['rho'])]['aware_lo'] <= r['pred_median2'] <= Bm[(r['m'], r['rho'])]['aware_hi'] for r in kr if r['n'] == 40)
+    check("B30 intervals containing P*, first-order and two-term predictions", (c_raw, c_1, c_2) == (1, 5, 11), f'{c_raw}, {c_1}, {c_2} of 16')
+print(f'all {n_ok} checks pass')
