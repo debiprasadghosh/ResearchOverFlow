@@ -1,0 +1,121 @@
+"""C01 V5 checks: Proposition 3, Figure 3, Tables 7-8, both intervention orders and the rehearsal fee.
+Usage: python3 -I C01_v5_checks.py REPLICATION_DIR
+REPLICATION_DIR is the unpacked C01_Replication_V4 folder after experiment.py, joint.py,
+C01_v3_ablation.py and mechanism.py have run there. Exact fractions where possible.
+Table 8 is recomputed twice: from crossed.csv, and by an independent replay written here."""
+import sys, os, csv, random, statistics as st
+from fractions import Fraction as F
+from collections import deque
+R = os.path.abspath(sys.argv[1]); sys.path.insert(0, R)
+cwd = os.getcwd()
+from experiment import stream
+os.chdir(cwd)
+N = 0; FAIL = []
+def check(name, cond, detail=''):
+    global N; N += 1
+    print(('PASS ' if cond else 'FAIL ') + f'{N:02d} {name}' + (f'  [{detail}]' if detail else ''))
+    if not cond: FAIL.append(name)
+pos = lambda x: max(x, F(0))
+# ---------- Proposition 3 (exact) ----------
+P, C = F(8, 25), F(2, 25)                      # p = 0.32, c = 0.08
+wA, wB = F(5, 8), F(3, 8)
+def succ(protect, q):
+    """Retrieval probability for (question A, question B) from the §10.1 survival law."""
+    if protect == 'A': return (F(1, 2) + F(1, 2) * F(2, 5) * q, F(0))
+    return (F(1, 2), F(1, 5))
+def U(protect, q, p=P, c=C): a = succ(protect, q); return pos(p * (wA * a[0] + wB * a[1]) - c)
+def K(protect, q, p=P, c=C): a = succ(protect, q); return wA * pos(p * a[0] - c) + wB * pos(p * a[1] - c)
+qs = [F(j, 100) for j in range(101)]
+check('Prop 3: protecting A gives success (0.5 + 0.2q, 0); protecting B gives (0.5, 0.2)', all(succ('A', q) == (F(1, 2) + q / 5, 0) for q in qs) and succ('B', 0) == (F(1, 2), F(1, 5)))
+check('Prop 3: mean success equals a(A) = 5/16 + q/8 and a(B) = 5/16 + 3/40 of §10.1', all(wA * succ('A', q)[0] == F(5, 16) + q / 8 for q in qs) and wA * F(1, 2) + wB * F(1, 5) == F(5, 16) + F(3, 40))
+check('Prop 3: hidden net values 0.020 + 0.040q (A) and 0.044 (B)', all(U('A', q) == F(1, 50) + q / 25 for q in qs) and U('B', 0) == F(11, 250))
+check('Prop 3: known net values 0.050 + 0.040q (A) and 0.050 (B)', all(K('A', q) == F(1, 20) + q / 25 for q in qs) and K('B', 0) == F(1, 20))
+check('Prop 3: K >= U for both choices at every q', all(K(x, q) >= U(x, q) for x in 'AB' for q in qs))
+check('Prop 3: hidden, B wins exactly when q < 3/5 (tie at 3/5)', all((U('B', q) > U('A', q)) == (q < F(3, 5)) for q in qs) and U('A', F(3, 5)) == U('B', F(3, 5)))
+check('Prop 3: known, A wins for every q > 0 (tie at q = 0)', all((K('A', q) > K('B', q)) == (q > 0) for q in qs))
+check('Prop 3: reversal holds for every 0 < q < 0.6', all(U('B', q) > U('A', q) and K('A', q) > K('B', q) for q in qs if 0 < q < F(3, 5)))
+check('Prop 3: at q = 0.2, 0.028 vs 0.044 hidden and 0.058 vs 0.050 known', (U('A', F(1, 5)), U('B', F(1, 5)), K('A', F(1, 5)), K('B', F(1, 5))) == (F(28, 1000), F(44, 1000), F(58, 1000), F(50, 1000)))
+check('Prop 3: both choices gain from disclosure at q = 0.2', K('A', F(1, 5)) > U('A', F(1, 5)) and K('B', F(1, 5)) > U('B', F(1, 5)))
+check('Prop 3: A gains more from disclosure than B (0.030 vs 0.006 at q = 0.2)', K('A', F(1, 5)) - U('A', F(1, 5)) == F(3, 100) and K('B', F(1, 5)) - U('B', F(1, 5)) == F(6, 1000))
+check('§11.1: at q = 0.8 A wins in both conditions', U('A', F(4, 5)) > U('B', F(4, 5)) and K('A', F(4, 5)) > K('B', F(4, 5)))
+check('§11.1: the smaller predicted margin is 0.008 per trial', min(U('B', F(1, 5)) - U('A', F(1, 5)), K('A', F(1, 5)) - K('B', F(1, 5))) == F(8, 1000))
+check('Prop 3: a protected B offers 0.32 x 0.2 = 0.064 on a B question, below the fee', P * F(1, 5) == F(64, 1000) < C)
+check('Prop 3: at p = 0.02 no read repays the fee; every option value is zero', all(U(x, q, F(1, 50)) == K(x, q, F(1, 50)) == 0 for x in 'AB' for q in qs))
+check('§11.1: with forced payment, disclosure cannot change expected gain', all(P * (wA * succ(x, q)[0] + wB * succ(x, q)[1]) - C == wA * (P * succ(x, q)[0] - C) + wB * (P * succ(x, q)[1] - C) for x in 'AB' for q in qs))
+rng = random.Random(5); ok = True
+for _ in range(3000):
+    w = F(rng.randint(1, 9), 10); o1, o2 = F(rng.randint(-9, 9), 10), F(rng.randint(-9, 9), 10)
+    Kv, Uv = w * pos(o1) + (1 - w) * pos(o2), pos(w * o1 + (1 - w) * o2)
+    ok &= Kv >= Uv and ((Kv > Uv) == (min(o1, o2) < 0 < max(o1, o2)))
+check('Prop 3 proof: K > U exactly when the net offers straddle zero (3,000 exact cases)', ok)
+src = open(os.path.join(R, 'timing.py')).read()
+check('Figure 3: timing.py draws 0.02/0.05 + 0.04q for A and 0.044/0.05 for B', "A=(.05 if j else .02)+.04*x" in src and "B=.05 if j else .044" in src)
+mlog = open(os.path.join(R, 'mechanism.log')).read()
+check('Figure 3: archived exact values agree (0.32, 0.2 and 0.32, 0.8 lines)', '0.32 0.2 none, B, A (0.02, 0.05) (0.044, 0.05) (0.028, 0.058)' in mlog and '0.32 0.8 none, B, A (0.02, 0.05) (0.044, 0.05) (0.052, 0.082)' in mlog)
+# ---------- independent replay of the crossed design ----------
+def replay(env, k, survive_sel, gate):
+    g = random.Random(74000 + k); hist = deque(maxlen=64); loss = F(0)
+    for t, (h, w, p) in enumerate(stream(env, k)):
+        q = .2 if (t // 100) % 2 == 0 else .8
+        tagA = g.random() < .625; miss = g.random() < .5
+        ra = g.random() < .4 * (q if miss else 1 - q); rb = g.random() < .2
+        def ok(sel):
+            if sel == 'N': return (not miss) if tagA else False
+            chooseA = sel == 'P' and .2 * q > .12
+            return ((not miss) or (chooseA and ra)) if tagA else (not chooseA and rb)
+        def avail(sel):
+            if sel == 'N': return .3125
+            return .3125 + (.125 * q if (sel == 'P' and .2 * q > .12) else .075)
+        if gate == 'zero': read = False
+        elif gate == 'warm': read = t < 64
+        elif gate == 'all': read = True
+        else:
+            z = list(hist)
+            read = t < 64 or avail(gate) * sum(z) / 64 > .08 or z[-1] or (sum(z[32:]) - sum(z[:32])) / 32 > .1
+        a = h ^ w if (read and ok(survive_sel)) else h
+        loss += (a != (h ^ w)) + (F(8, 100) if read else 0); hist.append(w)
+    return loss
+X = {(r['env'], int(r['seed_index'])): r for r in csv.DictReader(open(os.path.join(R, 'crossed.csv')))}
+cells = [s + z for s in 'NBP' for z in ['zero', 'warm', 'all', 'N', 'B', 'P']]
+rep = {}; same = True
+for env in ['stable', 'drift', 'switch']:
+    for k in range(100):
+        for c in cells:
+            v = replay(env, k, c[0], c[1:]); rep[(env, k, c)] = v
+            same &= abs(float(v) - float(X[(env, k)][c])) < 1e-9
+check('Independent replay reproduces all 18 crossed cells for every stream (5,400 values)', same)
+zero = all(rep[(e, k, 'Nzero')] == rep[(e, k, 'Bzero')] == rep[(e, k, 'Pzero')] for e in ['stable', 'drift', 'switch'] for k in range(100))
+check('§11.4: zero-read loss is identical for every selector, stream by stream', zero)
+A = {(r['env'], r['gate'], r['selector']): float(r['loss']) for r in csv.DictReader(open(os.path.join(R, 'ablation.csv')))}
+mp = {'N': 'none', 'B': 'B', 'P': 'PSK'}
+okA = all(abs(st.mean(float(rep[(e, k, s + g)]) for k in range(100)) - A[(e, gn, mp[s])]) < 1e-9 for e in ['stable', 'drift', 'switch'] for s in 'NBP' for g, gn in [('warm', 'fixed'), ('all', 'always'), (s, 'adaptive')])
+check('Replay matches ablation.csv (fixed, always, adaptive) in every environment', okA)
+mine = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ablation_v3.csv')
+check('V4 ablation.csv is byte-identical to the V3 ablation output', open(mine, 'rb').read() == open(os.path.join(R, 'ablation.csv'), 'rb').read())
+sw = lambda c: [rep[('switch', k, c)] for k in range(100)]
+mean = lambda v: float(st.mean(v)); se = lambda v: float(st.stdev([float(x) for x in v])) / 10
+diff = lambda a, b: [x - y for x, y in zip(sw(a), sw(b))]
+check('Table 7: zero-read 144.49; no rehearsal 149.21 fixed and 144.49 adaptive', [round(mean(sw(c)), 2) for c in ('Nzero', 'Nwarm', 'NN')] == [144.49, 149.21, 144.49])
+check('Table 7: always B 149.05 / 135.42; PSK 149.05 / 133.52', [round(mean(sw(c)), 2) for c in ('Bwarm', 'BB', 'Pwarm', 'PP')] == [149.05, 135.42, 149.05, 133.52])
+check('Table 7: differences -0.16 fixed; -9.07 (0.32) and -10.97 (0.37) adaptive',
+      [round(mean(diff('Bwarm', 'Nwarm')), 2), round(mean(diff('BB', 'NN')), 2), round(se(diff('BB', 'NN')), 2), round(mean(diff('PP', 'NN')), 2), round(se(diff('PP', 'NN')), 2)] == [-0.16, -9.07, 0.32, -10.97, 0.37])
+inter = [(a - b) - (c - d) for a, b, c, d in zip(sw('NN'), sw('PP'), sw('Nwarm'), sw('Pwarm'))]
+check('§11.4: rehearsal saved 0.16 in warm-up, 10.97 adaptive; paired difference 10.81 (SE 0.38)', round(mean(diff('Nwarm', 'Pwarm')), 2) == 0.16 and round(mean(inter), 2) == 10.81 and round(se(inter), 2) == 0.38)
+check('§11.4: always inspecting: rehearsal benefit 12.99, PSK cost 182.58', round(mean(diff('Nall', 'Pall')), 2) == 12.99 and round(mean(sw('Pall')), 2) == 182.58)
+check('§11.4 (V5): no-rehearsal gate 144.488 vs never reading 144.49; warm-up costs 4.72, later reads save 4.72',
+      mean(sw('NN')) == 144.488 and mean(sw('Nzero')) == 144.49 and round(mean(diff('Nwarm', 'Nzero')), 2) == 4.72 and round(mean(diff('Nwarm', 'NN')), 2) == 4.72)
+row = lambda b: (mean(sw(b + b)), mean(diff(b + b, 'P' + b)), se(diff(b + b, 'P' + b)), mean(diff('P' + b, 'PP')), se(diff('P' + b, 'PP')), mean(diff(b + b, 'PP')), se(diff(b + b, 'PP')))
+r = [round(x, 3) if i == 0 else round(x, 2) for i, x in enumerate(row('N'))]
+check('Table 8 row None: 144.488; 10.18 (0.34); 0.79 (0.19); 10.97 (0.37)', r == [144.488, 10.18, 0.34, 0.79, 0.19, 10.97, 0.37], str(r))
+r = [round(x, 3) if i == 0 else round(x, 2) for i, x in enumerate(row('B'))]
+check('Table 8 row Always B: 135.418; 1.77 (0.39); 0.13 (0.05); 1.90 (0.40)', r == [135.418, 1.77, 0.39, 0.13, 0.05, 1.9, 0.4], str(r))
+check('Table 8 note: final PSK loss 133.518 in both rows', mean(sw('PP')) == 133.518)
+check('Table 8: fixed-times plus retiming equals the total in every stream (exact)', all(a == b for b0 in 'NB' for a, b in zip([x + y for x, y in zip(diff(b0 + b0, 'P' + b0), diff('P' + b0, 'PP'))], diff(b0 + b0, 'PP'))))
+check('§11.4: reverse order, none: retiming costs 0.02, then traces save 10.99', (round(mean(diff('NN', 'NP')), 2), round(mean(diff('NP', 'PP')), 2)) == (-0.02, 10.99))
+check('§11.4: reverse order, B: retiming saves 0.08, then traces save 1.82', (round(mean(diff('BB', 'BP')), 2), round(mean(diff('BP', 'PP')), 2)) == (0.08, 1.82))
+check('§11.4: trace availability is the larger share in either order and for either baseline', mean(diff('NN', 'PN')) > mean(diff('PN', 'PP')) and mean(diff('NP', 'PP')) > abs(mean(diff('NN', 'NP'))) and mean(diff('BB', 'PB')) > mean(diff('PB', 'PP')) and mean(diff('BP', 'PP')) > mean(diff('BB', 'BP')))
+check('Abstract: 10.97 saved, 10.18 with schedule fixed, 1.90 against always B', (round(mean(diff('NN', 'PP')), 2), round(mean(diff('NN', 'PN')), 2), round(mean(diff('BB', 'PP')), 2)) == (10.97, 10.18, 1.9))
+check('§11.4: rehearsal fee break-even 10.97/1,200 = 0.00914', round(10.97 / 1200, 5) == 0.00914)
+check('§11.4: an equal per-trial rehearsal fee cancels against always B (both rehearse every trial)', mean(diff('BB', 'PP')) == mean([(b + 1200 * F(1, 1000)) - (p + 1200 * F(1, 1000)) for b, p in zip(sw('BB'), sw('PP'))]))
+print(f'\n{N - len(FAIL)} of {N} checks pass' + ('' if not FAIL else '; FAILED: ' + '; '.join(FAIL)))
+sys.exit(1 if FAIL else 0)

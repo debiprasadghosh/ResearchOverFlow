@@ -1,0 +1,129 @@
+"""C03 'The Two Clocks of Dopamine' V2: checks of every derivation and number.
+Standard library only; mpmath-free high precision via decimal and fractions. Run: python3 -I C03_checks.py"""
+from decimal import Decimal as D, getcontext
+from fractions import Fraction as F
+import math, random
+getcontext().prec = 50
+ok = 0; bad = 0
+def check(name, cond, detail=''):
+    global ok, bad
+    if cond: ok += 1; print('PASS', name, detail)
+    else: bad += 1; print('FAIL', name, detail)
+def ex(x): return D(x).exp()
+def ln(x): return D(x).ln()
+
+# --- Proposition 1: convolution of exp(-s/a)/a and exp(-s/b)/b equals the closed form
+def z_closed(t, a, b):
+    t, a, b = D(t), D(a), D(b)
+    if a == b: return t / a**2 * ex(-t / a)
+    return (ex(-t / b) - ex(-t / a)) / (b - a)
+def z_numeric(t, a, b, n=20000):  # composite Simpson on [0,t]
+    f = lambda s: math.exp(-s / a) / a * math.exp(-(t - s) / b) / b
+    h = t / n; s = f(0) + f(t)
+    for i in range(1, n): s += (4 if i % 2 else 2) * f(i * h)
+    return s * h / 3
+random.seed(3)
+worst = 0
+for _ in range(200):
+    a, b, t = random.uniform(.05, 5), random.uniform(.05, 5), random.uniform(.01, 10)
+    worst = max(worst, abs(z_numeric(t, a, b) - float(z_closed(t, a, b))))
+check('P1 closed form = numerical convolution (200 random a,b,t)', worst < 1e-9, f'max error {worst:.2e}')
+# ODE check: beta z' + z = d with d = exp(-t/a)/a, z(0)=0
+def dz(t, a, b, h=D('1e-20')): return (z_closed(D(t) + h, a, b) - z_closed(D(t) - h, a, b)) / (2 * h)
+res = max(abs(D(b) * dz(t, a, b) + z_closed(t, a, b) - ex(-D(t) / D(a)) / D(a)) for a, b, t in [(.2, 2, 1), (2, .2, 1), (.7, 3.1, 2.5), (1.3, .4, .2)])
+check('P1 satisfies beta z\' + z = d, alpha d\' + d = delta', res < D('1e-15'), f'residual {res:.1e}')
+check('P1 z(0) = 0', z_closed(0, .2, 2) == 0)
+# Symmetry under swapping a and b
+sym = max(abs(z_closed(t, a, b) - z_closed(t, b, a)) for a, b, t in [(.2, 2, 1), (.5, 3, 4), (1.1, 1.7, .3)])
+check('P1 symmetric in alpha, beta', sym == 0 or sym < D('1e-45'), f'{sym:.1e}')
+# alpha = beta limit
+lim = abs(z_closed(1, D('0.5'), D('0.5') + D('1e-20')) - z_closed(1, D('0.5'), D('0.5')))
+check('P1 equal-constant limit t/a^2 exp(-t/a)', lim < D('1e-15'), f'{lim:.1e}')
+# unit area (unit steady-state gain): integral of z over [0,inf) = 1 for alpha != beta, and alpha = beta
+num = sum(float((ex(-D(i*0.001)/2) - ex(-D(i*0.001)/D('0.2')))/D('1.8'))*0.001 for i in range(1, 60000))
+check('P1 unit steady-state gain: area under z is 1 (alpha=0.2, beta=2)', abs(num - 1) < 1e-3, f'{num:.5f}')
+
+# --- Section 4.3
+a, b = D('0.2'), D(2)
+d1 = ex(-1 / a) / a; d2 = ex(-1 / b) / b; z = z_closed(1, a, b)
+check('4.3 d(1) with alpha = 0.2 is 0.034', round(d1, 3) == D('0.034'), f'{d1:.6f}')
+check('4.3 d(1) with alpha = 2 is 0.303', round(d2, 3) == D('0.303'), f'{d2:.6f}')
+check('4.3 z(1) is 0.333 both ways', round(z, 3) == D('0.333') and z == z_closed(1, b, a), f'{z:.6f}')
+r = d2 / d1
+check('4.3 ninefold: ratio = e^4.5/10', abs(r - ex(D('4.5')) / 10) < D('1e-40') and round(r, 2) == D('9.00'), f'{r:.4f}')
+
+# --- Theorem 1: feasibility of one passive trace; brute force on a grid
+random.seed(5); agree = 0; N = 3000
+for _ in range(N):
+    T, g = random.uniform(.1, 10), random.uniform(.1, 10)
+    rho, eps = random.uniform(.01, .99), random.uniform(.01, .99)
+    lo, hi = T / math.log(1 / rho), g / math.log(1 / eps)
+    taus = [10 ** (k / 400) for k in range(-1200, 1201)]
+    any_ok = any(math.exp(-T / t) >= rho and math.exp(-g / t) <= eps for t in taus)
+    agree += (any_ok == (lo <= hi)) or abs(lo - hi) / hi < 0.01
+check('Thm1 interval nonempty iff some tau works (3000 random tasks, log grid)', agree == N, f'{agree}/{N}')
+# both endpoints satisfy their constraints with equality
+T, g, rho, eps = D(4), D(1), D('0.6'), D('0.1')
+lo, hi = T / ln(1 / rho), g / ln(1 / eps)
+check('Thm1 endpoints give equality', abs(ex(-T / lo) - rho) < D('1e-40') and abs(ex(-g / hi) - eps) < D('1e-40'))
+# Corollary
+ratio = (T * ln(1 / eps)) / (g * ln(1 / rho))
+check('Cor ratio = lower/upper bounds', abs(ratio - lo / hi) < D('1e-40'))
+# --- Section 5.2
+check('5.2 tau_w >= 7.83 s', round(lo, 2) == D('7.83'), f'{lo:.5f}')
+check('5.2 tau_c <= 0.4343 s', round(hi, 4) == D('0.4343'), f'{hi:.6f}')
+check('5.2 ratio about 18.03', round(ratio, 2) == D('18.03'), f'{ratio:.4f}')
+check('5.2 single trace infeasible (7.83 > 0.4343)', lo > hi)
+# --- Table 3
+def row(tw, tc): return ex(-T / D(tw)), ex(-g / D(tc))
+for name, tw, tc, rule_s, spill_s, meets in [('shared 0.4', '0.4', '0.4', '<0.001', '0.082', False),
+                                             ('shared 8', 8, 8, '0.607', '0.882', False),
+                                             ('separate 8/0.4', 8, '0.4', '0.607', '0.082', True)]:
+    rr, ss = row(tw, tc)
+    rule_ok = rr < D('0.001') if rule_s == '<0.001' else round(rr, 3) == D(rule_s)
+    both = (rr >= rho) and (ss <= eps)
+    check(f'Table 3 {name}', rule_ok and round(ss, 3) == D(spill_s) and both == meets, f'rule {rr:.6f}, spill {ss:.6f}, meets {both}')
+
+# --- Section 6.1
+k = ex(-g / 8)
+bmin = 1 - eps / k
+check('6.1 b >= 0.887', round(bmin, 3) == D('0.887') and bmin > D('0.886'), f'{bmin:.6f}')
+check('6.1 mean spillover at b = 0.90 is 0.088', round((1 - D('0.9')) * k, 3) == D('0.088'), f'{(1-D("0.9"))*k:.6f}')
+check('6.1 spillover on a miss is 0.882', round(k, 3) == D('0.882'))
+check('6.1 two-trace design below limit every trial (0.082 < 0.10)', ex(-g / D('0.4')) < eps)
+# Monte Carlo of the Bernoulli detector at b = 0.9
+random.seed(7); M = 200000
+mc = sum(0 if random.random() < .9 else float(k) for _ in range(M)) / M
+check('6.1 Monte Carlo mean agrees (200k trials)', abs(mc - .9 * 0 - .1 * float(k)) < .003, f'{mc:.4f}')
+
+# --- Section 6.2
+lb = D('0.5') / ln(2)
+check('6.2 delta/ln(1/eta) = 0.721 s', round(lb, 3) == D('0.721'), f'{lb:.6f}')
+check('6.2 exceeds 0.4343 s: credit trace infeasible', lb > hi)
+
+# --- Section 6.3
+net = lambda m: F(8, 10) * m * 10 - 4
+check('6.3 qmB - c = +3.2 at m = 0.9', net(F(9, 10)) == F(16, 5))
+check('6.3 qmB - c = -0.8 at m = 0.4', net(F(4, 10)) == F(-4, 5))
+check('6.3 break-even m = c/(qB) = 0.5', F(4) / (F(8, 10) * 10) == F(1, 2))
+
+# --- Section 9.1 discrete updates
+dt, tc, tw = 0.05, 0.4, 8.0
+lc, lw = math.exp(-dt / tc), math.exp(-dt / tw)
+e = 0.0; traj = []
+for step in range(41):
+    e = lc * e + (1.0 if step == 0 else 0.0); traj.append(e)
+check('9.1 eligibility after k steps = exp(-k dt / tau_c)', max(abs(traj[k] - math.exp(-k * dt / tc)) for k in range(41)) < 1e-12)
+h, v = 1.0, 0.3
+check('9.1 a = 1 overwrites h with v', abs((1 - 1) * lw * h + 1 * v - v) < 1e-15)
+check('9.1 a = 0 is passive decay', abs((1 - 0) * lw * h + 0 * v - lw * h) < 1e-15)
+hh = 1.0
+for _ in range(80): hh = lw * hh
+check('9.1 h after 4 s of a = 0 equals continuous exp(-4/tau_w)', abs(hh - math.exp(-4 / tw)) < 1e-12)
+def run_h(tau_c):
+    lc2, e2, h2 = math.exp(-dt / tau_c), 0.0, 1.0
+    for _ in range(80): e2 = lc2 * e2 + 1.0; h2 = lw * h2
+    return h2
+check('9.1 changing tau_c leaves the rule trace h unchanged', run_h(0.4) == run_h(2.0))
+
+print(f'\n{ok} passed, {bad} failed')

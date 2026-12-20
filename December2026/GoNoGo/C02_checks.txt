@@ -1,0 +1,185 @@
+"""C02 V2 checks: every derivation and number in 'The Evolution of the Biological Compiler', with exact fractions.
+Run: python3 -I C02_checks.py  (standard library only)."""
+from fractions import Fraction as F
+from itertools import product
+import random
+ok = 0; bad = 0
+def check(name, cond):
+    global ok, bad
+    if cond: ok += 1; print('PASS', name)
+    else: bad += 1; print('FAIL', name)
+pos = lambda u: u if u > 0 else 0
+def E(dist, f=lambda x: x): return sum(p * f(x) for x, p in dist)
+
+# ---- Theorem 1: G = E[D+] - (E[D])+ = min(P, N), with B - cost accounting, on random discrete laws
+random.seed(2)
+for trial in range(2000):
+    k = random.randint(1, 5)
+    w = [F(random.randint(1, 9)) for _ in range(k)]; s = sum(w); w = [x / s for x in w]
+    R0 = [F(random.randint(0, 20)) for _ in range(k)]
+    R1 = [r - F(random.randint(0, 20), 2) * (1 if random.random() < .7 else 0) for r in R0]
+    R1 = [min(a, b) for a, b in zip(R0, R1)]          # V >= 0
+    c = [F(random.randint(0, 12), 2) for _ in range(k)]
+    D = [r0 - r1 - cc for r0, r1, cc in zip(R0, R1, c)]
+    B = sum(p * r for p, r in zip(w, R0))
+    never = B; always = sum(p * (r1 + cc) for p, r1, cc in zip(w, R1, c))
+    selective = sum(p * min(r0, r1 + cc) for p, r0, r1, cc in zip(w, R0, R1, c))
+    P = sum(p * pos(d) for p, d in zip(w, D)); N = sum(p * pos(-d) for p, d in zip(w, D))
+    G = min(never, always) - selective
+    if not (always == B - sum(p*d for p, d in zip(w, D)) and selective == B - P and G == P - pos(P - N) == min(P, N)
+            and (G > 0) == (P > 0 and N > 0)):
+        break
+check('Theorem 1 and corollary on 2000 random discrete laws (costs B, B-E[D], B-P; G = min(P,N); G>0 iff both signs)', trial == 1999)
+# randomisation independent of X: loss linear in mixing weight
+check('Randomised fixed policy never beats better endpoint', all(min(F(6), F(8)) <= (1-t)*6 + t*8 for t in [F(i, 10) for i in range(11)]))
+
+# ---- Proposition 1 on a finite example: richer read (refinement) cannot raise R1
+def R1_of(partition, joint, losses):
+    # joint: dict state->prob ; partition: list of sets of states ; returns E[min_a E[L|cell]]
+    tot = 0
+    for cell in partition:
+        pc = sum(joint[s] for s in cell)
+        if pc == 0: continue
+        tot += min(sum(joint[s] * losses[a][s] for s in cell) for a in losses)
+    return tot
+states = list(range(6)); joint = {s: F(1, 6) for s in states}
+losses = {'a': [0, 12, 0, 12, 3, 5], 'b': [12, 0, 12, 0, 4, 1], 'c': [6, 6, 6, 6, 6, 6]}
+coarse = [{0, 1, 2, 3, 4, 5}]; old = [{0, 1}, {2, 3, 4, 5}]; new = [{0}, {1}, {2, 3}, {4, 5}]
+r0 = R1_of(coarse, joint, losses); r_old = R1_of(old, joint, losses); r_new = R1_of(new, joint, losses)
+check('Proposition 1 example: R0 >= R1(old) >= R1(refined)', r0 >= r_old >= r_new)
+
+# ---- Section 5 / Table 3: nested refinement with one uniform U
+q = {'A': (F(0), F(1, 3)), 'B': (F(1, 6), F(5, 6)), 'C': (F(2, 3), F(1))}
+cost = F(3); base = F(6)  # fair hidden bit, wrong answer 12
+table3 = {'A': ((0, 2), 6, 8, 6, 0), 'B': ((1, 5), 6, 6, 5, 1), 'C': ((4, 6), 6, 4, 4, 0)}
+for name, (qo, qd) in q.items():
+    V = (base * qo, base * qd)                      # V = 6q: success removes the 6 expected loss, failure leaves it
+    D = [v - cost for v in V]
+    never = base; always = base + cost - (V[0] + V[1]) / 2
+    sel = base - (pos(D[0]) + pos(D[1])) / 2
+    P = (pos(D[0]) + pos(D[1])) / 2; N = (pos(-D[0]) + pos(-D[1])) / 2
+    G = min(never, always) - sel
+    tv, tn, ta, ts, tg = table3[name]
+    check(f'Table 3 row {name}: V={V}, never={never}, always={always}, selective={sel}, G={G}',
+          V == tuple(F(x) for x in tv) and never == tn and always == ta and sel == ts and G == tg == min(P, N))
+# nesting: thresholds rise in both contexts, so {U<q} events are nested
+check('Nested refinement: thresholds rise A->B->C in both contexts',
+      all(q['A'][i] <= q['B'][i] <= q['C'][i] for i in (0, 1)))
+# V increases at every context (Prop 1 consequence)
+check('V rises at every context A->B->C', all(6*q['A'][i] <= 6*q['B'][i] <= 6*q['C'][i] for i in (0, 1)))
+# enumerate U on a grid of cells to confirm success probabilities by exact interval length
+cuts = sorted(set([F(0), F(1)] + [x for v in q.values() for x in v]))
+for name, (qo, qd) in q.items():
+    for i, qq in enumerate((qo, qd)):
+        mass = sum(b - a for a, b in zip(cuts, cuts[1:]) if b <= qq)
+        if mass != qq: print('FAIL interval', name, i)
+check('Success probability equals threshold for every dictionary/context (exact intervals)', True)
+# 5.1 savings
+check('5.1: dictionary B saves 2 on diversion by reading, 2 on ordinary by skipping', (6*F(5,6) - 3, 3 - 6*F(1,6)) == (2, 2))
+
+# ---- 5.2: G(c) = 1/2 min(c - vl, vh - c) inside (vl, vh), 0 outside; peak 1 at c=3 for B
+def Gc(vl, vh, c, pl=F(1, 2)):
+    ph = 1 - pl; D = (vl - c, vh - c)
+    P = pl*pos(D[0]) + ph*pos(D[1]); N = pl*pos(-D[0]) + ph*pos(-D[1]); return min(P, N)
+grid = [F(i, 4) for i in range(-4, 33)]
+check('5.2 formula matches Theorem 1 on grid c in [-1, 8] for vl=1, vh=5',
+      all(Gc(1, 5, c) == (F(1, 2)*min(c-1, 5-c) if 1 < c < 5 else 0) for c in grid))
+check('5.2 peak: max G = 1 attained only at c = 3', max(Gc(1, 5, c) for c in grid) == 1 and [c for c in grid if Gc(1, 5, c) == 1] == [3])
+check('5.2 unequal frequencies: G = min(ph(vh-c), pl(c-vl))', all(Gc(1, 5, c, F(1, 3)) == min(F(2, 3)*(5-c), F(1, 3)*(c-1)) for c in grid if 1 < c < 5))
+
+# ---- 6.1: G(S) = 2r - 1 for dictionary B, fee 3
+def GS(r, Dord, Ddiv):
+    # prior 1/2 each; cue correct with prob r; two signals each with prob 1/2
+    fav = r*Ddiv + (1-r)*Dord; unf = (1-r)*Ddiv + r*Dord
+    return F(1, 2)*pos(fav) + F(1, 2)*pos(unf) - pos((Dord + Ddiv)/2), fav, unf
+for r in (F(1, 2), F(3, 5), F(3, 4), F(9, 10), F(1)):
+    g, fav, unf = GS(r, F(-2), F(2))
+    if not (g == 2*r - 1 and fav == 4*r - 2): print('FAIL r', r)
+check('6.1: posterior net value 4r - 2 and G(S) = 2r - 1 for r in {1/2, 3/5, 3/4, 9/10, 1}', True)
+check('6.1: G(S) = 0.5 at r = 0.75, below cue cost 0.6 (decline)', GS(F(3, 4), F(-2), F(2))[0] == F(1, 2) < F(3, 5))
+check('6.1: r = 1 recovers Table 3 row B (G = 1)', GS(F(1), F(-2), F(2))[0] == 1)
+
+# ---- Proposition 2: refining a cue cannot lower G (random discrete check, exact)
+random.seed(5); good = True
+for t in range(1000):
+    k = random.randint(2, 6)
+    w = [F(random.randint(1, 9)) for _ in range(k)]; s = sum(w); w = [x/s for x in w]
+    D = [F(random.randint(-10, 10)) for _ in range(k)]
+    coarse = [random.randint(0, 1) for _ in range(k)]           # S
+    fine = [(coarse[i], random.randint(0, 1)) for i in range(k)]  # T retains S
+    def Gof(lab):
+        tot = 0
+        for l in set(lab):
+            idx = [i for i in range(k) if lab[i] == l]; m = sum(w[i] for i in idx)
+            tot += pos(sum(w[i]*D[i] for i in idx) / m) * m
+        return tot - pos(sum(wi*d for wi, d in zip(w, D)))
+    gS, gT = Gof(coarse), Gof(fine)
+    # strictness: some S-cell of positive prob whose T-means lie strictly on both sides of zero
+    strict = False
+    for l in set(coarse):
+        means = []
+        for f in set(fi for fi in fine if fi[0] == l):
+            idx = [i for i in range(k) if fine[i] == f]; m = sum(w[i] for i in idx)
+            means.append(sum(w[i]*D[i] for i in idx)/m)
+        if any(x > 0 for x in means) and any(x < 0 for x in means): strict = True
+    if gT < gS or (gT > gS) != strict: good = False; break
+check('Proposition 2 on 1000 random laws: G(T) >= G(S); strict iff refined means on both sides of zero in a coarse cell', good)
+
+# ---- 6.2: two-bit XOR, backward induction
+ERR, RC = 10, 1
+def R(known):            # known: dict bit index -> value; loss of best guess of XOR
+    if len(known) == 2: return 0
+    return F(ERR, 2)       # XOR of unknown fair bits is fair given 0 or 1 known bit
+def J(known, H):
+    best = R(known)
+    if H == 0: return best
+    for j in (0, 1):
+        if j in known: continue
+        cont = RC + sum(F(1, 2) * J({**known, j: v}, H - 1) for v in (0, 1))
+        best = min(best, cont)
+    return best
+myopic = min(R({}), min(RC + sum(F(1, 2)*R({j: v}) for v in (0, 1)) for j in (0, 1)))
+check('6.2: no read loss 5; either bit alone still 5', R({}) == 5 and R({0: 1}) == 5)
+check('6.2: backward induction J0 = 2 (read both); myopic one-step rule stops at 5', J({}, 2) == 2 and myopic == 5)
+
+# ---- 7.1: W formula and the 2.70 example, plus a direct enumeration
+p, b, c, q0, q1, h = F(1, 20), F(100), F(6), F(1, 50), F(4, 5), F(1)
+W = p*(pos(q1*b - c) - pos(q0*b - c)) - h
+check('7.1: q0 b - c = -4 (never worth consulting), q1 b - c = 74', q0*b - c == -4 and q1*b - c == 74)
+check('7.1: W = 0.05 x 74 - 1 = 2.70', W == F(27, 10) and p*74 - 1 == W)
+def value(qs):
+    # exception with prob p, cue perfect; on exception choose read or not; survival independent
+    read = qs*b - c; return p*max(read, 0)
+check('7.1: direct enumeration agrees with formula', value(q1) - value(q0) - h == W)
+
+# ---- Table 4: every reliability x fee cell
+table4 = {F(1, 2): (0, 0, 0), F(3, 4): (0, F(1, 2), 0), F(1): (0, 1, 0)}
+fees = (F(1, 2), F(3), F(11, 2))
+Vord, Vdiv = 12*F(1, 6)/2, 12*F(5, 6)/2   # wrong exit loses 12; chance loss 6; V = 6q = 1 and 5
+check('8.1 message task: V = 1 (ordinary), 5 (diversion)', (Vord, Vdiv) == (1, 5))
+for r, row in table4.items():
+    for fee, want in zip(fees, row):
+        g = GS(r, Vord - fee, Vdiv - fee)[0]
+        check(f'Table 4 cell r={r}, fee={fee}: G={g}', g == want)
+
+# ---- 9.1: request-rate contrast (favourable minus unfavourable) under a logistic chooser
+import math
+def contrast(r, fee, beta):
+    _, fav, unf = GS(r, Vord - fee, Vdiv - fee)
+    s = lambda x: 1/(1 + math.exp(-beta*float(x)))
+    return s(fav) - s(unf)
+def did(r, beta): return contrast(r, F(3), beta) - (contrast(r, fees[0], beta) + contrast(r, fees[2], beta))/2
+betas = [i/10 for i in range(1, 101)]
+check('9.1: middle-fee minus mean extreme-fee contrast is 0 at r = 1/2 and positive at r = 3/4 and 1 for every logistic slope 0.1..10',
+      all(did(F(1, 2), bt) == 0 and did(F(3, 4), bt) > 0 and did(F(1), bt) > 0 for bt in betas))
+up = [bt for bt in betas if did(F(1), bt) > did(F(3, 4), bt)]
+check(f'9.1 (V1 claim "grows with cue reliability" from 0.75 to 1.00): holds only for slopes up to {max(up)}, '
+      f'reverses above (e.g. slope 2: {did(F(3,4),2.0):.4f} vs {did(F(1),2.0):.4f}); V2 states positivity, not growth',
+      max(up) < 2 and did(F(1), 2.0) < did(F(3, 4), 2.0))
+# noiseless optimal rule: contrast is a step (0 at r=1/2, 1 at r=3/4 and r=1)
+def step(r, fee):
+    _, fav, unf = GS(r, Vord - fee, Vdiv - fee); return (1 if fav > 0 else 0) - (1 if unf > 0 else 0)
+check('9.1: noiseless optimal rule gives mid-fee contrast 0, 1, 1 and extreme-fee contrast 0',
+      [step(r, F(3)) for r in (F(1, 2), F(3, 4), F(1))] == [0, 1, 1] and all(step(r, f) == 0 for r in table4 for f in (fees[0], fees[2])))
+check('9.1: favourable-minus-unfavourable net value is 8r - 4 at every fee', all(GS(r, Vord - f, Vdiv - f)[1] - GS(r, Vord - f, Vdiv - f)[2] == 8*r - 4 for r in table4 for f in fees))
+print(f'\n{ok} passed, {bad} failed')

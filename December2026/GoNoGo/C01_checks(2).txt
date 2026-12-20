@@ -1,0 +1,267 @@
+"""C01 V1-V3 checks (labels corrected in V5). Verifies every derivation and number in 'From the Middle Dictionary to Go/No-Go'.
+Usage: python3 C01_checks.py [REPLICATION_DIR [ABLATION_CSV]]
+Exact fractions where possible. With a replication directory (the unpacked C01_Replication folder after
+running experiment.py, audit.py and joint.py) it also compares Tables 4-5 and every quoted simulation figure
+with the CSV files. Standard library only."""
+import sys, os, csv, math, random, statistics as st
+from fractions import Fraction as F
+from itertools import permutations, product, combinations
+
+N = 0; FAIL = []
+def check(name, cond, detail=''):
+    global N
+    N += 1
+    print(('PASS ' if cond else 'FAIL ') + f'{N:02d} {name}' + (f'  [{detail}]' if detail else ''))
+    if not cond: FAIL.append(name)
+
+# ---------- Proposition 1 ----------
+def voi(dist, Q):
+    """dist: list of (prob, state); Q: dict action -> f(state). V = E[max_a Q] - max_a E[Q]."""
+    acts = list(Q)
+    e_max = sum(p * max(Q[a](s) for a in acts) for p, s in dist)
+    max_e = max(sum(p * Q[a](s) for p, s in dist) for a in acts)
+    return e_max - max_e
+ok = True; zero_ok = True
+for x, y in product(range(-6, 7), repeat=2):
+    for j in range(11):
+        p = F(j, 10)
+        dist = [(p, x), (1 - p, y)]
+        Q = {'go': lambda s: s, 'hold': lambda s: 0}
+        V = voi(dist, Q)
+        Ed_plus = p * max(x, 0) + (1 - p) * max(y, 0)
+        Emd_plus = p * max(-x, 0) + (1 - p) * max(-y, 0)
+        Ed = p * x + (1 - p) * y
+        ok &= (V == Ed_plus - max(Ed, 0) == min(Ed_plus, Emd_plus)) and V >= 0
+        # zero exactly when one action wins or ties on every state of positive probability
+        single = all(s >= 0 for q, s in dist if q > 0) or all(s <= 0 for q, s in dist if q > 0)
+        zero_ok &= ((V == 0) == single)
+check('Prop 1: V = E[d+] - (E d)+ = min{E[d+], E[(-d)+]} >= 0 on 1,859 exact cases', ok)
+check('Prop 1: V = 0 exactly when one action is optimal almost surely', zero_ok)
+# three-action case of the general statement, random exact instances
+rng = random.Random(1)
+ok3 = True
+for _ in range(2000):
+    states = [F(rng.randint(1, 9)) for _ in range(4)]; tot = sum(states); dist = [(s / tot, i) for i, s in enumerate(states)]
+    table = {a: [F(rng.randint(-5, 5)) for _ in range(4)] for a in 'abc'}
+    Q = {a: (lambda s, a=a: table[a][s]) for a in table}
+    V = voi(dist, Q)
+    single = any(all(table[b][i] >= max(table[a][i] for a in table) for q, i in dist) for b in table)
+    ok3 &= V >= 0 and ((V == 0) == single)
+check('Prop 1: general finite menu (3 actions, 2,000 random exact cases)', ok3)
+dist = [(F(99, 100), 1), (F(1, 100), -100)]
+Ed = sum(p * s for p, s in dist)
+V = voi(dist, {'go': lambda s: s, 'hold': lambda s: 0})
+check('Prop 1 example: hold is the coarse choice and V = 0.99', Ed < 0 and V == F(99, 100), f'E[d]={Ed}, V={V}')
+
+# ---------- Proposition 2 and Table 2 ----------
+orders = list(permutations('BCD'))
+def ans(o, m): return o[0] == 'B' if m == 0 else o[-1] == 'D'
+ENTER = {True: F(150, 1000), False: F(38, 1000)}; ALT = F(90, 1000)
+def winner(o, m): return 'enter' if ENTER[ans(o, m)] > ALT else 'alt'
+def payoff(code, m):
+    tot = F(0)
+    for c in set(map(code, orders)):
+        cell = [o for o in orders if code(o) == c]
+        enter = sum(ENTER[ans(o, m)] for o in cell) / len(cell)
+        tot += F(len(cell), 6) * max(enter, ALT)
+    return tot
+rows = {'none': lambda o: 0, 'Bfirst': lambda o: ans(o, 0), 'both': lambda o: (ans(o, 0), ans(o, 1)), 'order': lambda o: o}
+T = {k: (payoff(c, 0), payoff(c, 1)) for k, c in rows.items()}
+check('Table 2: no order information gives 0.090 on both menus', T['none'] == (ALT, ALT))
+check('Table 2: B-first bit gives 0.110 and 137/1500 (0.09133)', T['Bfirst'] == (F(11, 100), F(137, 1500)), f'{float(T["Bfirst"][1]):.5f}')
+check('Table 2: B-first bit mean is 151/1500 (0.10067)', sum(T['Bfirst']) / 2 == F(151, 1500))
+check('Table 2: two answers and complete order both give 0.110', T['both'] == T['order'] == (F(11, 100), F(11, 100)))
+cellB = [o for o in orders if ans(o, 0)]
+check('Table 2 text: given B first, D last half the time; entry pays 0.094', F(sum(ans(o, 1) for o in cellB), len(cellB)) == F(1, 2) and sum(ENTER[ans(o, 1)] for o in cellB) / 2 == F(94, 1000))
+cellN = [o for o in orders if not ans(o, 0)]
+check('Table 2 text: otherwise D last one time in four and the alternative wins', F(sum(ans(o, 1) for o in cellN), 4) == F(1, 4) and sum(ENTER[ans(o, 1)] for o in cellN) / 4 < ALT)
+check('Table 2 text: all four answer pairs occur', len({(ans(o, 0), ans(o, 1)) for o in orders}) == 4)
+check('Table 2 agrees with B36 §8.8: one bit worth 0.0013 on the second menu', round(float(T['Bfirst'][1] - ALT), 4) == 0.0013)
+# Prop 2: minimal zero-error code = ceil(log2 K), brute force over all codes of the six states
+def min_bits(menus):
+    lists = {o: tuple(winner(o, m) for m in menus) for o in orders}
+    K = len(set(lists.values()))
+    best = None
+    for b in range(0, 4):
+        for code in product(range(2 ** b), repeat=6):
+            good = all(lists[o1] == lists[o2] for (o1, c1), (o2, c2) in combinations(zip(orders, code), 2) if c1 == c2)
+            if good: best = b; break
+        if best is not None: break
+    return K, best
+K2, b2 = min_bits([0, 1]); K1, b1 = min_bits([0])
+check('Prop 2: two menus give K = 4 lists and a minimal code of 2 bits', (K2, b2) == (4, 2) == (K2, math.ceil(math.log2(K2))))
+check('Prop 2: one binary menu needs at most one bit', (K1, b1) == (2, 1))
+check('Table 2: complete order needs ceil(log2 6) = 3 bits', math.ceil(math.log2(6)) == 3)
+
+# ---------- Section 5.2 option value ----------
+uses, p_change, V_use, price, rescue = 10, F(1, 10), F(1, 2), F(1, 10), F(1, 2)
+gain_seen = uses * p_change * rescue * max(V_use - price, 0)
+gain_hidden = uses * p_change * max(rescue * V_use - price, 0)
+check('§5.2: protection gains 10 x 0.1 x 0.4 x 0.5 = 0.20 when availability is seen before paying', gain_seen == F(1, 5))
+check('§5.2: paying 0.12 is rational (0.20 > 0.12); hidden availability still gives 0.15 > 0.12', gain_seen > F(12, 100) and gain_hidden == F(3, 20) > F(12, 100))
+
+# ---------- Section 6 ----------
+G = {}
+for q in (F(1, 5), F(4, 5)):
+    cases = [(i < 50, (i < round(q * 20)) or (50 <= i < 50 + 20 - round(q * 20)), i % 5 == 0) for i in range(100)]
+    assert sum(c for c, a, b in cases) == 50 and sum(a for c, a, b in cases) == 20 and sum(b for c, a, b in cases) == 20
+    G[q] = (F(sum(c and a for c, a, b in cases), 100), F(sum(b for c, a, b in cases), 100) * F(3, 5))
+check('§6.2: four or sixteen coinciding rescues give 0.04 and 0.16', (G[F(1, 5)][0], G[F(4, 5)][0]) == (F(1, 25), F(4, 25)))
+check('§6.2: cue B gives 20 x 0.6 / 100 = 0.12 in both schedules', G[F(1, 5)][1] == G[F(4, 5)][1] == F(3, 25))
+check('§6.2: choosing by schedule gives 0.14 against 0.12 for always B', (max(G[F(1, 5)]) + max(G[F(4, 5)])) / 2 == F(7, 50))
+# coupled-outcome identity for G_i on a random finite model
+rng = random.Random(7); okG = True
+for _ in range(300):
+    n = 4; vals = {S: F(rng.randint(0, 9)) for k in range(n + 1) for S in combinations(range(n), k)}
+    v = lambda S: vals[tuple(sorted(S))]
+    worlds = [(F(1, 8), frozenset(rng.sample(range(1, n), rng.randint(0, n - 1))), rng.random() < .5) for _ in range(8)]
+    direct = sum(w * (v(S | {0}) if r else v(S)) for w, S, r in worlds) - sum(w * v(S) for w, S, r in worlds)
+    pr = sum(w for w, S, r in worlds if r)
+    cond = (sum(w * (v(S | {0}) - v(S)) for w, S, r in worlds if r) / pr) if pr else 0
+    okG &= direct == pr * cond
+check('§6.1: G_i = Pr(R_i) E[v(S+i) - v(S) | R_i] equals the coupled difference (300 exact models)', okG)
+# Shapley statement: uniform random predecessor sets
+okS = True
+for _ in range(200):
+    n = 4; vals = {S: F(rng.randint(0, 9)) for k in range(n + 1) for S in combinations(range(n), k)}
+    v = lambda S: vals[tuple(sorted(S))]
+    for i in range(n):
+        perms = list(permutations(range(n)))
+        avg = sum(v(set(pm[:pm.index(i)]) | {i}) - v(set(pm[:pm.index(i)])) for pm in perms) / len(perms)
+        others = [j for j in range(n) if j != i]
+        sh = sum(F(math.factorial(len(S)) * math.factorial(n - len(S) - 1), math.factorial(n)) * (v(set(S) | {i}) - v(set(S))) for k in range(n) for S in combinations(others, k))
+        okS &= avg == sh
+check('§6.1: uniform random predecessor orders give the classical Shapley weights', okS)
+f = lambda x: F(3, 5) * x[0] + x[1] * x[2]
+greedy = max((((i,), f([int(j == i) for j in range(3)])) for i in range(3)), key=lambda z: z[1])
+step2 = max(f([int(j in (greedy[0][0], k)) for j in range(3)]) for k in range(3) if k != greedy[0][0])
+best = max(f([int(j in S) for j in range(3)]) for S in combinations(range(3), 2))
+check('§6.3: greedy takes x1 (0.6) and ends at 0.6; the pair (x2, x3) is worth 1', greedy == ((0,), F(3, 5)) and step2 == F(3, 5) and best == 1)
+
+# ---------- Section 7 ----------
+rng = random.Random(3); okm = True
+for _ in range(5000):
+    d = rng.uniform(-2, 2); Bnd = rng.uniform(0, 1); e = rng.uniform(-Bnd, Bnd); u = rng.uniform(-5, 5)
+    dhat = (d + u + e / 2) - (0 + u - e / 2)       # shared additive u cancels in the difference
+    if abs(dhat) > Bnd: okm &= (dhat > 0) == (d > 0)
+check('§7.1: |d_hat| > B certifies the sign of d; a shared additive term cancels (5,000 cases)', okm)
+def proj(A):
+    # orthogonal projector onto column span of A (list of column vectors), Gram-Schmidt
+    basis = []
+    for col in A:
+        w = list(col)
+        for b in basis:
+            c = sum(x * y for x, y in zip(w, b)); w = [x - c * y for x, y in zip(w, b)]
+        nrm = math.sqrt(sum(x * x for x in w))
+        if nrm > 1e-12: basis.append([x / nrm for x in w])
+    return lambda v: [sum(sum(vv * bb for vv, bb in zip(v, b)) * b[k] for b in basis) for k in range(len(v))]
+okp = True
+for _ in range(2000):
+    dim = rng.randint(3, 7); k = rng.randint(1, dim); A = [[rng.gauss(0, 1) for _ in range(dim)] for _ in range(k)]
+    C = rng.sample(A, rng.randint(0, k)); w = [rng.gauss(0, 1) for _ in range(dim)]
+    P, PC = proj(A), proj(C)
+    r = lambda Pf: sum((a - b) ** 2 for a, b in zip(w, Pf(w)))
+    okp &= r(PC) >= r(P) - 1e-9
+check('§7.2: ||(I - P_C)w||^2 >= ||(I - P)w||^2 for nested spans (2,000 cases; B37 Prop 1)', okp)
+# orthogonal groups: additive projected-energy game
+okg = True
+for _ in range(200):
+    e = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+    g1 = [[rng.gauss(0, 1), rng.gauss(0, 1), 0, 0] for _ in range(2)]; g2 = [[0, 0, rng.gauss(0, 1), rng.gauss(0, 1)] for _ in range(2)]
+    items = g1 + g2; t = [rng.gauss(0, 1) for _ in range(4)]
+    v = lambda S: sum(x * x for x in proj([items[i] for i in S])(t)) if S else 0
+    okg &= all(abs(v(S) - v([i for i in S if i < 2]) - v([i for i in S if i >= 2])) < 1e-9 for k in range(5) for S in combinations(range(4), k))
+check('§7.2: projected energy is additive over mutually orthogonal groups (B37 Cor 9A)', okg)
+thr = lambda x: max(x - F(1, 2), 0)
+check('§7.2: a positive-part threshold breaks additivity (example 0.4 + 0.4)', thr(F(4, 5)) != thr(F(2, 5)) + thr(F(2, 5)))
+
+# ---------- Section 8: Haar factor ----------
+window = [rng.randint(0, 1) for _ in range(64)]
+old, new = sum(window[:32]), sum(window[32:])
+psi = [-1 / 8] * 32 + [1 / 8] * 32
+coef = sum(a * b for a, b in zip(window, psi))
+check('§8.1: unit-norm Haar coefficient on 64 trials = 4 x (new rate - old rate)', abs(sum(x * x for x in psi) - 1) < 1e-12 and abs(coef - 4 * (new / 32 - old / 32)) < 1e-12)
+check('§8.1: switching oracle loss 800 x 0.02 + 400 x 0.08 = 48; stable 24', 800 * F(2, 100) + 400 * F(8, 100) == 48 and 1200 * F(2, 100) == 24)
+check('§8.1: perfect inspection has value p (Prop 1 with p < 0.5)', all(voi([(F(j, 100), -1), (1 - F(j, 100), 1)], {'h': lambda s: s, 'not': lambda s: -s}) == 2 * F(j, 100) * 1 for j in range(1, 50)))
+
+# ---------- Section 10 ----------
+q = F(1, 1)
+def avail(chooseA, q): return F(5, 8) * (F(1, 2) + F(1, 2) * (F(2, 5) * q if chooseA else 0)) + F(3, 8) * (0 if chooseA else F(1, 5))
+okA = all(avail(True, F(j, 20)) == F(5, 16) + F(j, 20) / 8 and avail(False, F(j, 20)) == F(5, 16) + F(3, 40) for j in range(21))
+check('§10.1: a(A) = 5/16 + q/8 and a(B) = 5/16 + 3/40', okA)
+check('§10.1: PSK picks B at q = 0.2, A at q = 0.8; switch at q = 3/5', avail(True, F(1, 5)) < avail(False, F(1, 5)) and avail(True, F(4, 5)) > avail(False, F(4, 5)) and avail(True, F(3, 5)) == avail(False, F(3, 5)))
+check('§10.1: code rule 0.2q > 0.12 is the same comparison', all((F(1, 5) * F(j, 20) > F(3, 25)) == (avail(True, F(j, 20)) > avail(False, F(j, 20))) for j in range(21)))
+check('Table 5 check: mean availability A 3/8, B 31/80, PSK 2/5', (avail(True, F(1, 5)) + avail(True, F(4, 5))) / 2 == F(3, 8) and avail(False, 0) == F(31, 80) and (avail(False, F(1, 5)) + avail(True, F(4, 5))) / 2 == F(2, 5))
+
+# ---------- Section 12 ----------
+check('§12.1: reviewed failure share 0.1 / (0.1 + 0.9 x 0.1) = 10/19', F(1, 10) / (F(1, 10) + F(9, 10) * F(1, 10)) == F(10, 19))
+# Horvitz-Thompson estimator is exactly unbiased: enumerate review outcomes for a small trial set
+fails = [1, 0, 0, 1, 0]; pis = [F(1), F(1, 10), F(1, 10), F(1), F(1, 10)]
+exp_est = F(0)
+for mask in product([0, 1], repeat=5):
+    pr = math.prod(p if m else 1 - p for p, m in zip(pis, mask))
+    exp_est += pr * sum(fl * m / p for fl, m, p in zip(fails, mask, pis)) / 5
+check('§12.1: weighting reviewed failures by 1/pi and dividing by N is unbiased (exact enumeration)', exp_est == F(sum(fails), 5))
+check('§12.2: 64 flags pack into 8 bytes; four doubles take 32 bytes', 64 // 8 == 8 and 4 * 8 == 32)
+
+# ---------- Replication comparison ----------
+if len(sys.argv) > 1:
+    R = sys.argv[1]
+    S = {(r['env'], r['rule']): r for r in csv.DictReader(open(os.path.join(R, 'summary.csv')))}
+    T4 = {'RL': (24.61, 208.27, 148.73, 0, 100.73), 'plan': (96.00, 96.00, 96.00, 1200, 48.00), 'fixed': (28.23, 208.86, 148.24, 64, 100.24),
+          'recent': (28.34, 95.67, 59.26, 499.44, 11.26), 'interrupt': (29.60, 95.79, 59.09, 517.49, 11.09), 'haar': (29.75, 95.66, 58.55, 520.92, 10.55)}
+    ok4 = all(round(float(S[(e, k)]['loss']) + 1e-9, 2) == v for k, vals in T4.items() for e, v in zip(['stable', 'drift', 'switch'], vals[:3]))
+    ok4 &= all(round(float(S[('switch', k)]['reads']), 2) == vals[3] and round(float(S[('switch', k)]['excess']) + 1e-9, 2) == vals[4] for k, vals in T4.items())
+    check('Table 4: all 30 entries match summary.csv', ok4)
+    tr = list(csv.DictReader(open(os.path.join(R, 'trials.csv'))))
+    def col(env, rule, c): return [float(r[c]) for r in tr if r['env'] == env and r['rule'] == rule]
+    diffs = {e: [a - b for a, b in zip(col(e, 'recent', 'loss'), col(e, 'haar', 'loss'))] for e in ['stable', 'drift', 'switch']}
+    se = {e: st.stdev(v) / 10 for e, v in diffs.items()}
+    check('§9: combined rule saves 0.702 (SE 0.098) switch, 0.012 (0.112) drift, costs 1.404 (0.083) stable',
+          [round(st.mean(diffs[e]), 3) for e in ['switch', 'drift', 'stable']] == [0.702, 0.012, -1.404] and [round(se[e], 3) for e in ['switch', 'drift', 'stable']] == [0.098, 0.112, 0.083])
+    on_r, on_h = col('switch', 'recent', 'onset'), col('switch', 'haar', 'onset')
+    re_r, re_h = col('switch', 'recent', 'return'), col('switch', 'haar', 'return')
+    check('§9: onset lag 7.34 -> 2.61, return lag 41.69 -> 42.10', [round(st.mean(x), 2) for x in (on_r, on_h, re_r, re_h)] == [7.34, 2.61, 41.69, 42.10])
+    check('§9: no adaptive run was censored at 400', max(on_r + on_h + re_r + re_h) < 400, f'max lag {max(on_r + on_h + re_r + re_h):.0f}')
+    C = {(r['price'], r['rule']): float(r['switch_loss']) for r in csv.DictReader(open(os.path.join(R, 'cost.csv')))}
+    check('§9: prices 0.04 / 0.16 give 38.61 / 98.15 (combined) vs 38.78 / 99.44 (recent)', [round(C[(p, k)], 2) for p, k in [('0.04', 'haar'), ('0.16', 'haar'), ('0.04', 'recent'), ('0.16', 'recent')]] == [38.61, 98.15, 38.78, 99.44])
+    check('§9: at 0.04 the Haar condition adds nothing beyond the interrupt', C[('0.04', 'haar')] == C[('0.04', 'interrupt')])
+    check('§9: most of the switching gain over fixed execution comes from the rate rule', (148.24 - 59.26) / (148.24 - 58.55) > 0.99)
+    J = {(r['env'], r['selector'], r['gate']): r for r in csv.DictReader(open(os.path.join(R, 'joint.csv')))}
+    T5 = {'stable': (30.92, 30.85, 30.83, -0.02, 0.02), 'drift': (205.12, 204.03, 201.99, -2.04, 0.41), 'switch': (136.46, 135.42, 133.52, -1.90, 0.40)}
+    ok5 = all([round(float(J[(e, s, 'adaptive')]['loss']), 2) for s in ('A', 'B', 'PSK')] + [round(float(J[(e, 'PSK', 'adaptive')]['difference_vs_B']), 2), round(float(J[(e, 'PSK', 'adaptive')]['paired_SE']), 2)] == list(v) for e, v in T5.items())
+    check('Table 5: all 15 entries match joint.csv', ok5)
+    js = lambda s, g, c: float(J[('switch', s, g)][c])
+    check('§10.1: errors 96.68 -> 94.59, reads 484.23 -> 486.60', [js('B', 'adaptive', 'errors'), js('PSK', 'adaptive', 'errors'), js('B', 'adaptive', 'reads'), js('PSK', 'adaptive', 'reads')] == [96.68, 94.59, 484.23, 486.6])
+    check('§10.1: always reading with PSK 182.58; fixed shortcut 149.05 for PSK and B', js('PSK', 'always', 'loss') == 182.58 and js('PSK', 'fixed', 'loss') == js('B', 'fixed', 'loss') == 149.05)
+    check('Abstract: switching loss 135.42 -> 133.52', (round(js('B', 'adaptive', 'loss'), 2), round(js('PSK', 'adaptive', 'loss'), 2)) == (135.42, 133.52))
+    aud = open(os.path.join(R, 'audit.txt')).read()
+    check('§12.2: archived audit gives 1.08 and 2.52 microseconds (recent, combined)', 'recent ns per step incl bookkeeping 1077' in aud and 'haar ns per step incl bookkeeping 2518' in aud)
+
+    # ---------- V3: Tabular RL reading of Table 4 ----------
+    sv = lambda e, k, c: float(S[(e, k)][c])
+    check('V3 §9: fixed shortcut stable loss = 23.11 errors + 64 x 0.08 = 28.23', abs(sv('stable', 'fixed', 'errors') + 64 * .08 - 28.23) < 1e-9 and sv('stable', 'fixed', 'reads') == 64)
+    errs = [sv('stable', k, 'errors') for k in ('fixed', 'recent', 'interrupt', 'haar')]
+    check('V3 §9: Tabular RL makes more stable errors (24.61) than fixed and every adaptive policy (22.48-23.11)', sv('stable', 'RL', 'errors') == 24.61 and max(errs) < 24.61 and (min(errs), max(errs)) == (22.48, 23.11))
+    check('V3 §9: Tabular RL never inspects; stable oracle 24 so its excess is 0.61', all(sv(e, 'RL', 'reads') == 0 for e in ('stable', 'drift', 'switch')) and abs(sv('stable', 'RL', 'loss') - 24 - 0.61) < 1e-9)
+    check('V3 §9: Tabular RL loses 208.27 (drift) and 148.73 (switch)', (sv('drift', 'RL', 'loss'), sv('switch', 'RL', 'loss')) == (208.27, 148.73))
+    # ---------- V3: matched ablation (Table 7) ----------
+    if len(sys.argv) > 2:
+        A = {(r['env'], r['gate'], r['selector']): r for r in csv.DictReader(open(sys.argv[2]))}
+        av = lambda g, s, c: float(A[('switch', g, s)][c])
+        check('V3 Table 7: ablation rerun reproduces joint.csv for A, B and PSK in every cell',
+              all(float(A[(e, g, s)][c]) == float(J[(e, s, g)][c]) for e in ('stable', 'drift', 'switch') for g in ('fixed', 'always', 'adaptive') for s in ('A', 'B', 'PSK') for c in ('errors', 'reads', 'loss', 'availability')))
+        check('V3 Table 7: no rehearsal gives availability 5/16 exactly (realised 0.313)', F(5, 8) * F(1, 2) == F(5, 16) and abs(av('fixed', 'none', 'availability') - 0.3125) < 0.002)
+        check('V3 Table 7: no rehearsal loses 149.21 (fixed) and 144.49 (adaptive)', (round(av('fixed', 'none', 'loss'), 2), round(av('adaptive', 'none', 'loss'), 2)) == (149.21, 144.49))
+        check('V3 Table 7: with warm-up reads only, B and PSK save 0.16', av('fixed', 'B', 'difference_vs_none') == av('fixed', 'PSK', 'difference_vs_none') == -0.16)
+        check('V3 Table 7: under the adaptive gate, B saves 9.07 (SE 0.32) and PSK 10.97 (SE 0.37)',
+              [round(av('adaptive', s, c), 2) for s in ('B', 'PSK') for c in ('difference_vs_none', 'paired_SE')] == [-9.07, 0.32, -10.97, 0.37])
+        check('V3 §11.3: against the fixed shortcut, the adaptive gate saves 4.72 without rehearsal and 15.53 with PSK',
+              (round(av('fixed', 'none', 'loss') - av('adaptive', 'none', 'loss'), 2), round(av('fixed', 'PSK', 'loss') - av('adaptive', 'PSK', 'loss'), 2)) == (4.72, 15.53))
+        check('V3 §11.3: the layers are complementary (rehearsal gain larger with inspection, by more than 20 SE)',
+              -av('adaptive', 'PSK', 'difference_vs_none') - (-av('fixed', 'PSK', 'difference_vs_none')) > 20 * av('adaptive', 'PSK', 'paired_SE'))
+        check('V3 Table 7: rehearsal saved 0.16 with warm-up reads only and 10.97 with the adaptive gate',
+              (round(-av('fixed', 'PSK', 'difference_vs_none'), 2), round(-av('adaptive', 'PSK', 'difference_vs_none'), 2)) == (0.16, 10.97))
+
+print(f'\n{N - len(FAIL)} of {N} checks pass' + ('' if not FAIL else '; FAILED: ' + '; '.join(FAIL)))
+sys.exit(1 if FAIL else 0)
