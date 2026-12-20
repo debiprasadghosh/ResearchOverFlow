@@ -1,0 +1,328 @@
+"""B37 V1 checks: One memory, two readers (Kalman novelty and Shapley credit).
+Every proposition, example and number in the paper is recomputed here.
+Run: python3 B37_checks.py [outdir]   (needs numpy; matplotlib only for figures)."""
+import sys, os, json, itertools, math
+from fractions import Fraction as F
+import numpy as np
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.abspath(__file__))
+R = {}; N_OK = [0]
+def check(name, cond, extra=''):
+    if not cond:
+        print('[FAIL]', name, extra); sys.exit(1)
+    N_OK[0] += 1; print('[ok]', name, ('  (' + str(extra) + ')') if extra != '' else '')
+
+# ---------- linear algebra helpers ----------
+def proj(A, x):
+    """Orthogonal projection of x (or columns of x) onto span(A); A may have 0 columns."""
+    if A.shape[1] == 0: return np.zeros_like(x)
+    c, *_ = np.linalg.lstsq(A, x, rcond=None)
+    return A @ c
+def resid(A, x): return x - proj(A, x)
+def gain_full(MC, W, T, S):
+    """v_C(S) = sum_l ||P_[M_C,W_S] t_l||^2 - ||P_M_C t_l||^2 (direct definition)."""
+    A = np.hstack([MC, W[:, list(S)]])
+    return float(np.sum(proj(A, T)**2) - np.sum(proj(MC, T)**2))
+def gain_fwl(nuW, nuT, S):
+    """same value from residuals only (Frisch-Waugh-Lovell)."""
+    return float(np.sum(proj(nuW[:, list(S)], nuT)**2))
+def shapley(v, K):
+    phi = np.zeros(K)
+    for k in range(K):
+        others = [j for j in range(K) if j != k]
+        for r in range(K):
+            wgt = math.factorial(r) * math.factorial(K - r - 1) / math.factorial(K)
+            for S in itertools.combinations(others, r):
+                phi[k] += wgt * (v[frozenset(S) | {k}] - v[frozenset(S)])
+    return phi
+def all_values_fwl(nuW, nuT):
+    K = nuW.shape[1]
+    return {frozenset(S): gain_fwl(nuW, nuT, S) for r in range(K + 1) for S in itertools.combinations(range(K), r)}
+def credit(M, idx, W, T):
+    MC = M[:, list(idx)]
+    nuW, nuT = resid(MC, W), resid(MC, T)
+    return shapley(all_values_fwl(nuW, nuT), W.shape[1]), nuW, nuT
+
+# ---------- exact rational versions for the worked examples ----------
+def r_proj_energy(cols, t):
+    """||P_span(cols) t||^2 exactly, cols list of Fraction vectors (Gram-Schmidt without normalisation)."""
+    basis = []
+    for c in cols:
+        u = list(c)
+        for b in basis:
+            bb = sum(x*x for x in b)
+            if bb == 0: continue
+            a = sum(x*y for x, y in zip(u, b)) / bb
+            u = [x - a*y for x, y in zip(u, b)]
+        if any(x != 0 for x in u): basis.append(u)
+    e = F(0)
+    for b in basis:
+        e += sum(x*y for x, y in zip(t, b))**2 / sum(x*x for x in b)
+    return e
+def r_credit(Mcols, W, t):
+    K = len(W)
+    def v(S):
+        return r_proj_energy(Mcols + [W[k] for k in S], t) - r_proj_energy(Mcols, t)
+    vals = {frozenset(S): v(S) for r in range(K+1) for S in itertools.combinations(range(K), r)}
+    phi = []
+    for k in range(K):
+        others = [j for j in range(K) if j != k]; s = F(0)
+        for r in range(K):
+            wgt = F(math.factorial(r) * math.factorial(K-r-1), math.factorial(K))
+            for S in itertools.combinations(others, r):
+                s += wgt * (vals[frozenset(S) | {k}] - vals[frozenset(S)])
+        phi.append(s)
+    return phi
+def V(*a): return [F(x) for x in a]
+
+rng = np.random.default_rng(37)
+
+# ========== Proposition 1: partial LTM can only overstate novelty ==========
+viol_ls = viol_bayes = 0; worst = 1e9
+for trial in range(2000):
+    D, N = 20, int(rng.integers(2, 12))
+    M = rng.normal(size=(D, N)); w = rng.normal(size=D)
+    C = sorted(rng.choice(N, size=int(rng.integers(0, N)), replace=False))
+    rC, rF = resid(M[:, C], w), resid(M, w)
+    viol_ls += np.sum(rC**2) < np.sum(rF**2) - 1e-10
+    lam, s2 = rng.uniform(0.2, 3), rng.uniform(0.1, 2)
+    SC = M[:, C] @ M[:, C].T / lam + s2*np.eye(D); SF = M @ M.T / lam + s2*np.eye(D)
+    qC, qF = w @ np.linalg.solve(SC, w), w @ np.linalg.solve(SF, w)
+    viol_bayes += qC < qF - 1e-9; worst = min(worst, qC - qF)
+check('Prop 1 (least squares): residual energy against a slice >= against full LTM, 2,000 random cases', viol_ls == 0)
+check('Prop 1 (Gaussian prior): surprise w^T S_C^-1 w >= w^T S^-1 w, 2,000 random cases', viol_bayes == 0, f'min margin {worst:.2e}')
+
+# ========== Proposition 2: Frisch-Waugh-Lovell, Shapley needs only residuals ==========
+mx = 0
+for trial in range(300):
+    D, N, K, L = 24, int(rng.integers(1, 10)), int(rng.integers(1, 5)), int(rng.integers(1, 4))
+    M = rng.normal(size=(D, N)); W = rng.normal(size=(D, K)); T = rng.normal(size=(D, L))
+    nuW, nuT = resid(M, W), resid(M, T)
+    for r in range(K+1):
+        for S in itertools.combinations(range(K), r):
+            mx = max(mx, abs(gain_full(M, W, T, S) - gain_fwl(nuW, nuT, S)))
+check('Prop 2 (FWL): v(S) from full projections equals v(S) from residuals of WM and targets, 300 worlds, every coalition', mx < 1e-9, f'{mx:.1e}')
+
+# ========== Theorem 3: address sufficiency ==========
+def sparse_world(rng, D=128, N=96, K=4, L=3, s=3, ncl=12, coh=0.75, nov_dim=3, nov_scale=0.8, leak=0.0):
+    centers = rng.normal(size=(D, ncl))
+    M = np.zeros((D, N))
+    for i in range(N):
+        M[:, i] = coh*centers[:, i % ncl] + rng.normal(size=D)
+    M /= np.linalg.norm(M, axis=0)
+    Qm, _ = np.linalg.qr(M)                      # basis of span(M)
+    Z = rng.normal(size=(D, nov_dim)); Z = Z - Qm @ (Qm.T @ Z); Z, _ = np.linalg.qr(Z)   # novel subspace, orthogonal to LTM
+    def item():
+        sup = rng.choice(N, size=s, replace=False)
+        known = M[:, sup] @ rng.normal(size=s)
+        n = Z @ rng.normal(size=nov_dim); n *= nov_scale*np.linalg.norm(known)/np.linalg.norm(n)
+        return sup, known, n
+    W = np.zeros((D, K)); T = np.zeros((D, L)); supW, supT = [], []
+    for k in range(K):
+        sup, kn, n = item(); supW.append(sup); W[:, k] = kn + n
+    for l in range(L):
+        sup, kn, n = item(); supT.append(sup); T[:, l] = kn + n
+    if leak > 0:                                   # innovation partly explained by an atom outside every support
+        used = set(np.concatenate(supW + supT))
+        outside = [i for i in range(N) if i not in used]
+        for k in range(K):
+            j = rng.choice(outside); W[:, k] += leak*np.linalg.norm(W[:, k])*M[:, j]
+    return M, W, T, supW, supT
+mxn = mxc = 0; mxcoh = 0
+for trial in range(100):
+    M, W, T, supW, supT = sparse_world(rng)
+    G = M.T @ M; mxcoh = max(mxcoh, np.max(np.abs(G - np.diag(np.diag(G)))))
+    C = sorted(set(np.concatenate(supW + supT)))
+    phiF, nuWF, nuTF = credit(M, range(M.shape[1]), W, T)
+    phiC, nuWC, nuTC = credit(M, C, W, T)
+    mxn = max(mxn, np.max(np.abs(nuWF - nuWC)), np.max(np.abs(nuTF - nuTC))); mxc = max(mxc, np.max(np.abs(phiF - phiC)))
+check('Thm 3: slice = code supports of WM and targets gives exact Kalman residuals (100 worlds, atom coherence up to %.2f)' % mxcoh, mxn < 1e-9, f'{mxn:.1e}')
+check('Thm 3: ...and exact Shapley credit for every WM item', mxc < 1e-9, f'{mxc:.1e}')
+R['thm3_max_coherence'] = round(float(mxcoh), 2)
+# Corollary: the WM supports alone suffice; targets need no addresses
+bad = 0; mxr = 0
+for trial in range(100):
+    M, W, T, supW, supT = sparse_world(rng)
+    CK = sorted(set(np.concatenate(supW)))
+    phiF, nuWF, _ = credit(M, range(M.shape[1]), W, T); phiK, nuWK, _ = credit(M, CK, W, T)
+    assert np.max(np.abs(nuWF - nuWK)) < 1e-9
+    bad += np.max(np.abs(phiF - phiK)) > 1e-9
+    # Prop 2 strong form: v(S) = ||P_{nu_S} t||^2 with the raw target
+    for r in range(1, 5):
+        for S in itertools.combinations(range(4), r):
+            mxr = max(mxr, abs(gain_fwl(nuWF, resid(M, T), S) - float(np.sum(proj(nuWF[:, list(S)], T)**2))))
+check('Thm 3: the WM code supports alone (no target addresses) already give exact credit, 100 of 100 worlds', bad == 0, bad)
+check('Prop 2 (strong form): v(S) = ||P_span(nu_S) t||^2 with the raw, unresidualised target', mxr < 1e-9, f'{mxr:.1e}')
+R['kalman_only_credit_wrong'] = int(bad)
+
+# Remark 4: proper Gaussian prior needs retrieved and omitted atoms to be orthogonal
+D = 30; Mc = rng.normal(size=(D, 3)); Mo = Mc @ rng.normal(size=(3, 4)) + 0.3*rng.normal(size=(D, 4))
+Qall, _ = np.linalg.qr(np.hstack([Mc, Mo])); n = rng.normal(size=D); n -= Qall @ (Qall.T @ n)
+w = Mc @ rng.normal(size=3) + n
+def surprise(Mx, w, lam=1.0, s2=0.5): S = Mx @ Mx.T/lam + s2*np.eye(len(w)); return w @ np.linalg.solve(S, w)
+q_part, q_full = surprise(Mc, w), surprise(np.hstack([Mc, Mo]), w)
+Mo_perp = Mo - Mc @ np.linalg.lstsq(Mc, Mo, rcond=None)[0]
+q_full_perp = surprise(np.hstack([Mc, Mo_perp]), w)
+check('Remark 4: with a Gaussian prior, correlated omitted atoms change surprise even under the address condition', abs(q_part - q_full) > 1e-3, f'{q_part:.3f} vs {q_full:.3f}')
+check('Remark 4: ...and leave it unchanged when omitted atoms are orthogonal to the retrieved ones', abs(q_part - q_full_perp) < 1e-9, f'{q_part:.4f} vs {q_full_perp:.4f}')
+
+# ========== Examples A and B: two-sided credit error ==========
+# A: redundancy with an omitted atom inflates credit
+mO = V(1, 0, 0); WA = [V(1, 0, 0), V(0, 1, 0)]; tA = V(2, 1, 0)
+phiA_full, phiA_part = r_credit([mO], WA, tA), r_credit([], WA, tA)
+check('Example A (redundancy): full LTM credit (0, 1); no LTM credit (4, 1); ranking flips', phiA_full == [0, 1] and phiA_part == [4, 1], f'{[str(x) for x in phiA_full]} vs {[str(x) for x in phiA_part]}')
+# B: complementarity with an omitted atom deflates credit
+WB = [V(1, 1, 0), V(0, 0, 1)]; tB = V(0, 5, 4)
+phiB_full, phiB_part = r_credit([mO], WB, tB), r_credit([], WB, tB)
+check('Example B (complementarity): full LTM credit (25, 16); no LTM credit (25/2, 16); ranking flips', phiB_full == [25, 16] and phiB_part == [F(25, 2), 16], f'{[str(x) for x in phiB_full]} vs {[str(x) for x in phiB_part]}')
+# novelty in both examples only overstated
+for Wx in (WA, WB):
+    for w in Wx:
+        check('Examples: novelty of %s with no LTM >= with full LTM' % [str(x) for x in w],
+              sum(x*x for x in w) >= sum(x*x for x in w) - r_proj_energy([mO], w))
+# efficiency: total credit equals v(all)
+check('Examples: totals equal v(all): A 1 vs 5, B 41 vs 57/2',
+      sum(phiA_full) == 1 and sum(phiA_part) == 5 and sum(phiB_full) == 41 and sum(phiB_part) == F(57, 2))
+
+# ========== Proposition 5: growing slice; novelty monotone, credit not ==========
+viol = 0
+for trial in range(500):
+    D, N = 16, 8; M = rng.normal(size=(D, N)); w = rng.normal(size=D); order = rng.permutation(N)
+    e = [np.sum(resid(M[:, order[:j]], w)**2) for j in range(N+1)]
+    viol += any(e[j+1] > e[j] + 1e-10 for j in range(N))
+check('Prop 5: novelty never rises as atoms are added (500 random access orders)', viol == 0)
+# search for an integer example where the credit ranking of two WM items flips twice
+found = None
+rs = np.random.default_rng(5)
+for trial in range(200000):
+    m = [V(*rs.integers(-2, 3, size=4)) for _ in range(3)]
+    W2 = [V(*rs.integers(-2, 3, size=4)) for _ in range(2)]
+    t = V(*rs.integers(-2, 3, size=4))
+    if any(all(x == 0 for x in c) for c in m + W2 + [t]): continue
+    d = []
+    for j in range(4):
+        p = r_credit(m[:j], W2, t); d.append(p[0] - p[1])
+    if d[0] > 0 and d[1] < 0 and d[2] > 0 and d[3] < 0 and min(abs(x) for x in d) >= F(1, 4):
+        found = (m, W2, t, d); break
+check('Prop 5: an integer example exists where the leading WM item changes three times as three atoms arrive', found is not None)
+m, W2, t, d = found
+R['flip_example'] = {'atoms': [[int(x) for x in c] for c in m], 'W': [[int(x) for x in c] for c in W2], 't': [int(x) for x in t],
+                     'phi1_minus_phi2': [str(x) for x in d], 'credits': [[str(x) for x in r_credit(m[:j], W2, t)] for j in range(4)],
+                     'novelty': [[str(sum(x*x for x in w) - r_proj_energy(m[:j], w)) for w in W2] for j in range(4)]}
+print('   flip example:', json.dumps(R['flip_example']))
+
+# ========== Corollary 6: orthogonal innovations make the game additive ==========
+mx = 0
+for trial in range(100):
+    D, N, K = 24, 6, 4; M = rng.normal(size=(D, N))
+    Qm, _ = np.linalg.qr(M); Z = rng.normal(size=(D, K)); Z -= Qm @ (Qm.T @ Z); Z, _ = np.linalg.qr(Z)
+    W = M @ rng.normal(size=(N, K)) + Z * rng.uniform(0.5, 2, size=K)
+    T = M @ rng.normal(size=(N, 2)) + Z @ rng.normal(size=(K, 2))
+    phi, nuW, nuT = credit(M, range(N), W, T)
+    single = np.array([gain_fwl(nuW, nuT, [k]) for k in range(K)])
+    mx = max(mx, np.max(np.abs(phi - single)))
+check('Cor 6: mutually orthogonal innovations give phi_k = v({k}), so each item can be priced alone', mx < 1e-9, f'{mx:.1e}')
+
+# ========== Cost arithmetic (Section 6) ==========
+Nv, Dv, K, L, s = 42000, 4096, 4, 3, 5
+C = K * s                                            # only the WM code supports are read (Theorem 3)
+full = K * Nv * Dv                                   # Kalman residuals of K items against all N atoms
+part = K * C * Dv + C * (C + 1) // 2 * Dv            # inner products with the slice plus the slice Gram
+shap = (K * (K + 1) // 2 + K * L) * Dv               # innovation Gram and innovation-target products, no LTM
+R['cost'] = {'N': Nv, 'D': Dv, 'K': K, 'L': L, 's': s, 'C': C, 'full': full, 'slice': part, 'shapley': shap, 'ratio': full / part}
+check('Cost: full read %d products, slice read %d (ratio %.0f), Shapley %d with no LTM' % (full, part, full/part, shap),
+      full == 688128000 and part == 1187840 and shap == 90112)
+check('Cost: exact Shapley over K WM items needs 2^K coalitions: 16 at K = 4, 128 at K = 7; K 2^(K-1) marginals 32 and 448',
+      2**4 == 16 and 2**7 == 128 and 4*2**3 == 32 and 7*2**6 == 448)
+
+# ========== Proposition 7: staged Haar prefix search is exact ==========
+def haar(D):
+    H = np.array([[1.0]])
+    while H.shape[0] < D:
+        n = H.shape[0]
+        H = np.vstack([np.kron(H, [1, 1]), np.kron(np.eye(n), [1, -1])]) / np.sqrt(2)
+    return H
+Dh = 256; H = haar(Dh)
+check('Haar matrix is orthonormal (D = 256)', np.allclose(H @ H.T, np.eye(Dh)))
+levels = np.zeros(Dh); levels[0] = 0
+for i in range(1, Dh): levels[i] = int(np.floor(np.log2(i))) + 1
+widths = [8, 32, 64, 128, 256]
+Nh = 2048
+std = 2.0 ** (-levels / 2)
+Zat = rng.normal(size=(Nh, Dh)) * std          # atoms in Haar coordinates, coarse energy dominates
+Xat = Zat @ H                                   # rows = atoms in signal space (x = H^T z)
+def staged_nn(q):
+    zq = H @ q; Zd = Zat - zq
+    lb = np.cumsum(Zd**2, axis=1)                # lb[:, w-1] = prefix lower bound at width w
+    prods = Nh * widths[0]
+    first = int(np.argmin(lb[:, widths[0]-1])); best = lb[first, -1]; prods += Dh - widths[0]
+    alive = np.where(lb[:, widths[0]-1] < best)[0]
+    for a, b in zip(widths[:-1], widths[1:]):
+        prods += len(alive) * (b - a)
+        alive = alive[lb[alive, b-1] < best]
+        if b == Dh and len(alive):
+            j = alive[np.argmin(lb[alive, -1])]
+            if lb[j, -1] < best: best, first = lb[j, -1], j
+    return first, prods
+exact = 0; ratios = []
+for trial in range(300):
+    j = rng.integers(Nh); q = Xat[j] + 0.35 * rng.normal(size=Dh) * np.sqrt(np.mean(std**2))
+    nn_true = int(np.argmin(np.sum((Xat - q)**2, axis=1)))
+    nn_st, prods = staged_nn(q)
+    exact += nn_st == nn_true; ratios.append(prods / (Nh * Dh))
+check('Prop 7: prefix lower bounds never exceed the full distance and grow with width', np.all(np.diff(np.cumsum((Zat[:5]-Zat[5])**2, axis=1), axis=1) >= 0))
+check('Prop 7: staged topology->metric->inner-product search returns the true nearest atom in 300 of 300 queries', exact == 300)
+R['haar'] = {'N': Nh, 'D': Dh, 'widths': widths, 'mean_ratio': float(np.mean(ratios)), 'max_ratio': float(np.max(ratios))}
+check('Prop 7: mean work %.3f of a full scan (max %.3f)' % (np.mean(ratios), np.max(ratios)), np.mean(ratios) < 1)
+
+# ========== Section 7: budget sweep ==========
+budgets = list(range(0, 49, 3))
+strategies = ['WM addresses first', 'target addresses first', 'similarity', 'random']
+def order_for(strategy, M, W, T, supW, supT, rng):
+    N = M.shape[1]
+    cosv = np.max(np.abs((M / np.linalg.norm(M, axis=0)).T @ (np.hstack([W, T]) / np.linalg.norm(np.hstack([W, T]), axis=0))), axis=1)
+    sim = list(np.argsort(-cosv))
+    def uniq(seq):
+        out = []
+        for x in seq:
+            if x not in out: out.append(int(x))
+        return out
+    aW, aT = list(np.concatenate(supW)), list(np.concatenate(supT))
+    if strategy == strategies[0]: return uniq(aW + sim)
+    if strategy == strategies[1]: return uniq(aT + sim)
+    if strategy == strategies[2]: return sim
+    return list(rng.permutation(N))
+def sweep(leak, nworld=150, seed=1):
+    rr = np.random.default_rng(seed)
+    top1 = {s: np.zeros(len(budgets)) for s in strategies}; err = {s: np.zeros(len(budgets)) for s in strategies}
+    for w_ in range(nworld):
+        M, W, T, supW, supT = sparse_world(rr, leak=leak)
+        phiF, _, _ = credit(M, range(M.shape[1]), W, T)
+        for s in strategies:
+            od = order_for(s, M, W, T, supW, supT, rr)
+            for bi, b in enumerate(budgets):
+                phiC, _, _ = credit(M, od[:b], W, T)
+                top1[s][bi] += int(np.argmax(phiC) == np.argmax(phiF))
+                err[s][bi] += np.sum(np.abs(phiC - phiF)) / np.sum(np.abs(phiF))
+    return {s: (top1[s] / nworld).tolist() for s in strategies}, {s: (err[s] / nworld).tolist() for s in strategies}
+top0, err0 = sweep(0.0); top1l, err1l = sweep(0.5, seed=2)
+R['sweep'] = {'budgets': budgets, 'top1_leak0': top0, 'err_leak0': err0, 'top1_leak05': top1l, 'err_leak05': err1l}
+bi = lambda b: budgets.index(b)
+# supports: K*s = 12 WM addresses plus L*s = 9 target addresses (with repeats possible) -> at most 21
+check('Sweep (no leak): WM addresses first reach exact credit by budget 12 (all worlds)', err0[strategies[0]][bi(12)] < 1e-9, err0[strategies[0]][bi(12)])
+check('Sweep (no leak): similarity-first at budget 12: mean relative error %.3f, top-1 %.2f; at 48: %.3f, %.2f' % (err0['similarity'][bi(12)], top0['similarity'][bi(12)], err0['similarity'][bi(48)], top0['similarity'][bi(48)]),
+      err0['similarity'][bi(12)] > 0.01)
+check('Sweep (no leak): target addresses first at budget 12: error %.3f, top-1 %.2f' % (err0[strategies[1]][bi(12)], top0[strategies[1]][bi(12)]), err0[strategies[1]][bi(12)] > 0.01)
+check('Sweep (no leak): random at 12: error %.3f, top-1 %.2f' % (err0['random'][bi(12)], top0['random'][bi(12)]), True)
+check('Sweep (leak 0.5): WM addresses first no longer exact at budget 12 (error %.3f, top-1 %.2f); at 48: %.3f, %.2f' % (err1l[strategies[0]][bi(12)], top1l[strategies[0]][bi(12)], err1l[strategies[0]][bi(48)], top1l[strategies[0]][bi(48)]),
+      err1l[strategies[0]][bi(12)] > 0.01)
+M, W, T, supW, supT = sparse_world(np.random.default_rng(9))
+check('Sweep sanity: credit with all 96 atoms equals full-LTM credit', np.allclose(credit(M, range(96), W, T)[0], credit(M, list(range(96))[::-1], W, T)[0]))
+
+json.dump(R, open(os.path.join(OUT, 'results.json'), 'w'), indent=1, default=str)
+with open(os.path.join(OUT, 'sweep.csv'), 'w') as f:
+    f.write('leak,strategy,budget,top1,rel_error\n')
+    for leak, tp, er in ((0.0, top0, err0), (0.5, top1l, err1l)):
+        for s in strategies:
+            for b, a, e in zip(budgets, tp[s], er[s]): f.write(f'{leak},{s},{b},{a:.4f},{e:.5f}\n')
+print(f'\nAll {N_OK[0]} checks passed.')
