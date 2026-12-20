@@ -1,0 +1,47 @@
+"""C01 V3 matched ablation. Same exception streams, same survival draws and same gates as joint.py,
+with one extra selector, 'none' (no rehearsal: A survives only through its backup, B never).
+Usage: python3 -I C01_v3_ablation.py REPLICATION_DIR  (after experiment.py and joint.py have run there).
+Reproduces joint.csv for A, B and PSK exactly, then writes ablation.csv beside this script."""
+import sys, os, csv, random, statistics as st
+from collections import deque
+sys.path.insert(0, os.path.abspath(sys.argv[1]))
+cwd = os.getcwd()
+from experiment import stream          # experiment.py changes directory on import
+os.chdir(cwd)
+def run(env, seed, selector, gate):
+    g = random.Random(74000 + seed); history = deque(maxlen=64); reads = errors = saves = 0
+    for t, (h, w, p) in enumerate(stream(env, seed)):
+        q = .2 if (t // 100) % 2 == 0 else .8
+        tagA = g.random() < .625; missing = g.random() < .5
+        ra = g.random() < .4 * (q if missing else 1 - q); rb = g.random() < .2
+        if selector == 'none':
+            survived = (not missing) if tagA else False
+            availability = .3125
+        else:
+            chooseA = selector == 'A' or (selector == 'PSK' and .2 * q > .12)
+            survived = ((not missing) or (chooseA and ra)) if tagA else (not chooseA and rb)
+            availability = .3125 + (.125 * q if chooseA else .075)
+        saves += survived
+        if gate == 'fixed': read = t < 64
+        elif gate == 'always': read = True
+        else:
+            z = list(history)
+            read = t < 64 or availability * sum(z) / 64 > .08 or z[-1] or (sum(z[32:]) - sum(z[:32])) / 32 > .1
+        a = h ^ w if (read and survived) else h
+        errors += a != (h ^ w); reads += bool(read); history.append(w)
+    return errors, reads, errors + .08 * reads, saves / 1200
+J = {(r['env'], r['selector'], r['gate']): r for r in csv.DictReader(open(os.path.join(sys.argv[1], 'joint.csv')))}
+rows = []; same = True
+for env in ['stable', 'drift', 'switch']:
+    for gate in ['fixed', 'always', 'adaptive']:
+        res = {s: [run(env, k, s, gate) for k in range(100)] for s in ['none', 'B', 'A', 'PSK']}
+        for s in ['B', 'A', 'PSK']:
+            same &= [round(st.mean(c), 5) for c in zip(*res[s])] == [float(J[(env, s, gate)][k]) for k in ('errors', 'reads', 'loss', 'availability')]
+        for s in ['none', 'B', 'A', 'PSK']:
+            d = [x[2] - y[2] for x, y in zip(res[s], res['none'])]
+            rows.append([env, gate, s] + [round(st.mean(c), 5) for c in zip(*res[s])] + [round(st.mean(d), 5), round(st.stdev(d) / 10, 5) if s != 'none' else 0.0])
+out = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ablation.csv')
+with open(out, 'w', newline='') as f:
+    z = csv.writer(f); z.writerow(['env', 'gate', 'selector', 'errors', 'reads', 'loss', 'availability', 'difference_vs_none', 'paired_SE']); z.writerows(rows)
+print('reproduces joint.csv for A, B, PSK:', same)
+for r in rows: print(*r)
