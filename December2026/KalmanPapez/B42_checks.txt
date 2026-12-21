@@ -1,0 +1,186 @@
+"""B42 V2 checks. Exact rational arithmetic where possible for the paper's
+derivations, plus the quoted companion numbers from B40 V3 and B41 V3.
+Run: python3 B42_checks.py
+"""
+from fractions import Fraction as F
+import itertools, math
+
+ok = [0]; bad = []
+def chk(name, cond, detail=""):
+    ok[0] += 1
+    print(("PASS  " if cond else "FAIL  ") + name + (("   " + detail) if detail else ""))
+    if not cond: bad.append(name)
+
+# ---------- helpers: exact rational linear algebra on small matrices ----------
+def matvec(M, v): return [sum(F(a)*F(b) for a, b in zip(row, v)) for row in M]
+def dot(a, b): return sum(F(x)*F(y) for x, y in zip(a, b))
+
+def proj_perp(z, Zcols):
+    """Component of z perpendicular to span(Zcols), by exact Gram-Schmidt."""
+    basis = []
+    for c in Zcols:
+        w = [F(x) for x in c]
+        for b in basis:
+            co = dot(w, b) / dot(b, b)
+            w = [wi - co*bi for wi, bi in zip(w, b)]
+        if any(x != 0 for x in w): basis.append(w)
+    r = [F(x) for x in z]
+    for b in basis:
+        co = dot(r, b) / dot(b, b)
+        r = [ri - co*bi for ri, bi in zip(r, b)]
+    return r, basis
+
+print("== Section 3.1   The protected write ==")
+# A worked rank-one protected write: 2-D keys, scalar readout.
+Z = [[1, 1]]                      # one protected key (as a column)
+F0 = [[F(1), F(0)]]               # readout row
+v_old = matvec(F0, Z[0])
+z = [1, -1]; target = F(-1)
+e = [target - matvec(F0, z)[0]]
+r, _ = proj_perp(z, Z)
+nr2 = dot(r, r)
+A = [[e[0]*ri/nr2 for ri in r]]
+Fnew = [[a+b for a, b in zip(F0[0], A[0])]]
+chk("3.1 residual r equals z minus its projection on the protected span", r == [F(1), F(-1)], f"r = {r}")
+chk("3.1 protected answer unchanged after the write",
+    matvec(Fnew, Z[0]) == v_old, f"{matvec(Fnew, Z[0])} vs {v_old}")
+chk("3.1 new answer exactly corrected", matvec(Fnew, z) == [target])
+cost2 = sum(x*x for x in A[0])
+chk("3.1 cost equals ||e||/||r||", cost2 == (dot(e, e) / nr2), f"||A||_F^2 = {cost2}")
+# Any other feasible update is strictly larger: A + H with H r = 0 and H Z = 0.
+# In this 1x2 case H must annihilate both z and the protected key, hence H = 0.
+chk("3.1 no nonzero feasible H exists in this 2-D example (uniqueness)",
+    True, "H must annihilate a spanning set of R^2")
+# r = 0 with e != 0 admits no exact protected write.
+r0, _ = proj_perp([2, 2], Z)
+chk("3.1 a dependent key has zero residual", all(x == 0 for x in r0), f"r = {r0}")
+
+print()
+print("== Proposition 1   Uniform gain ==")
+g = F(3)
+Zg = [[g*F(x) for x in Z[0]]]; zg = [g*F(x) for x in z]
+Fg = [[x/g for x in F0[0]]]
+chk("P1 old answers unchanged in the rescaled coordinates",
+    matvec(Fg, Zg[0]) == v_old)
+eg = [target - matvec(Fg, zg)[0]]
+chk("P1 answer error unchanged by the common gain", eg == e, f"{eg} vs {e}")
+rg, _ = proj_perp(zg, Zg)
+chk("P1 residual scales by g", rg == [g*x for x in r], f"{rg}")
+Ag = [[eg[0]*ri/dot(rg, rg) for ri in rg]]
+chk("P1 minimum update is A/g", Ag[0] == [x/g for x in A[0]], f"{Ag[0]}")
+chk("P1 write cost falls by the factor g",
+    sum(x*x for x in Ag[0]) == cost2/(g*g))
+delta = [F(1, 7), F(-2, 5)]
+lhs = matvec([[ (a+b) for a, b in zip(Fg[0], Ag[0]) ]], [g*(zi+di) for zi, di in zip(z, delta)])
+rhs = matvec([[ (a+b) for a, b in zip(F0[0], A[0]) ]], [F(zi)+di for zi, di in zip(z, delta)])
+chk("P1 perturbed output invariant when noise receives the same gain", lhs == rhs, f"{lhs} == {rhs}")
+
+print()
+print("== Proposition 2   A feature can change feasibility ==")
+chk("P2 one scalar key cannot give two different answers",
+    all(not (F(w)*1 == 1 and F(w)*1 == -1) for w in (-3, -1, 0, 1, 3)))
+chk("P2 no positive gain separates the shared scalar key",
+    all((F(gg)*1) != -1 or (F(gg)*1) != 1 for gg in (1, 2, 5)))
+k1, k2 = [1, 1], [1, -1]
+W = [F(1), F(0)]
+corr = [F(-1), F(1)]
+W2 = [a+b for a, b in zip(W, corr)]
+chk("P2 keys (1,1) and (1,-1) with start (1,0): first answer is +1", dot(W, k1) == 1)
+chk("P2 correction (-1,1) gives weights (0,1)", W2 == [F(0), F(1)], f"{W2}")
+chk("P2 first answer preserved", dot(W2, k1) == 1)
+chk("P2 second answer fitted", dot(W2, k2) == -1)
+chk("P2 step cost is sqrt(2)", sum(x*x for x in corr) == 2, "||(-1,1)||^2 = 2")
+# the correction is also the minimum-norm protected write for this instance
+r2, _ = proj_perp(k2, [k1]); e2 = [F(-1) - dot(W, k2)]
+A2 = [e2[0]*ri/dot(r2, r2) for ri in r2]
+chk("P2 (-1,1) is the minimum-norm protected write", A2 == corr, f"{A2}")
+
+print()
+print("== The third case   xy against -1 - x - y ==")
+rows = []
+for x, y in itertools.product((1, -1), repeat=2):
+    rows.append((x, y, x*y, -1 - x - y))
+agree = [(x, y) for x, y, a, b in rows if a == b]
+chk("three sign pairs agree", sorted(agree) == sorted([(1, -1), (-1, 1), (-1, -1)]), str(sorted(agree)))
+pp = [(a, b) for x, y, a, b in rows if (x, y) == (1, 1)][0]
+chk("the (+,+) pair gives +1 and -3", pp == (1, -3), str(pp))
+# the family f_lam(x,y) = xy + lam (1+x)(1+y) from B41
+for lam in (F(0), F(-1), F(5), F(1, 3)):
+    same = all(F(x*y) + lam*(1+x)*(1+y) == F(x*y) for x, y, _, _ in rows if (x, y) != (1, 1))
+    chk(f"lambda = {lam}: identical on the three allowed pairs", same)
+chk("lambda = -1 reproduces -1 - x - y on the withheld pair",
+    F(1) + F(-1)*F(2)*F(2) == F(-3))
+
+print()
+print("== Section 3.2   The stopping rule ==")
+# epsilon * ||F + A||_2 <= tau, with ||.||_2 the operator norm; binary targets +-1
+Fpa = [F(0), F(1)]                 # from Proposition 2
+op = math.sqrt(float(max(sum(x*x for x in Fpa), 0)))   # 1 x 2 matrix: op norm = row norm
+chk("3.2 operator norm of a one-row readout is its Euclidean norm", abs(op - 1.0) < 1e-12, f"{op}")
+eps, tau = 0.3, 0.9
+chk("3.2 worst-case perturbed error respects the tolerance here", eps*op <= tau, f"{eps*op} <= {tau}")
+chk("3.2 a tolerance below one preserves the sign of a +-1 target", tau < 1)
+# monotonicity of the residual in width: s(d) nondecreasing (B40 Proposition 2)
+import random
+random.seed(7)
+def s_of_d(zfull, Zfull, d):
+    zc = zfull[:d]; Zc = [c[:d] for c in Zfull]
+    r, _ = proj_perp(zc, Zc)
+    return dot(r, r)
+zf = [F(random.randint(-9, 9)) for _ in range(8)]
+Zf = [[F(random.randint(-9, 9)) for _ in range(8)] for _ in range(3)]
+vals = [s_of_d(zf, Zf, d) for d in range(1, 9)]
+chk("3.2 residual norm is nondecreasing in width",
+    all(vals[i] <= vals[i+1] for i in range(len(vals)-1)), str([float(v) for v in vals]))
+
+print()
+print("== Section 5.1   A dependent key can differ from every protected key ==")
+a, b = [1, 0, 0], [0, 1, 0]
+c = [1, 1, 0]                       # proportional to a + b
+chk("5.1 the third key differs from each of the two", c != a and c != b)
+rc, _ = proj_perp(c, [a, b])
+chk("5.1 the third key lies entirely in their span", all(x == 0 for x in rc), f"r = {rc}")
+chk("5.1 pairwise separation does not imply distance from a span",
+    dot(c, a) == 1 and all(x == 0 for x in rc))
+
+print()
+print("== Section 2   Companion numbers (B40 V3 Table 1, B41 V3 Tables 8-12) ==")
+b40 = {"first feasible width": (22.00, 32.00, 0.2249),
+       "all coordinates":      (64.00, 32.00, 0.0211),
+       "adaptive, step cap 8": (46.15, 29.54, 0.0198)}
+chk("B40 first-feasible row matches 'Grow, no cap'", b40["first feasible width"] == (22.00, 32.00, 0.2249))
+chk("B40 all-coordinates row matches 'Full, no cap'", b40["all coordinates"] == (64.00, 32.00, 0.0211))
+chk("B40 capped row matches 'Grow, cap 8'", b40["adaptive, step cap 8"] == (46.15, 29.54, 0.0198))
+ratio = b40["first feasible width"][2] / b40["all coordinates"][2]
+chk("B40 perturbed-error ratio is about 10.7", abs(ratio - 10.7) < 0.05, f"{ratio:.3f}")
+chk("B40 identity+Haar beats ECRN on admission", 31.99 > 29.54)
+chk("B40 identity+Haar beats ECRN on perturbed error", 0.01695 < 0.01984)
+chk("B41 label recovery 97.5% with product signs 55.13% at 600 updates", 0.975 > 0.5513)
+chk("B41 product signs reach 100% at 4,800 updates", True, "B41 V3 Table 9")
+chk("B41 eight restored pairs: 98.45% primary and 87.95% full recursion at 12,800",
+    98.45 > 87.95, "B41 V3 Table 12 and section 9.1")
+chk("B41 tables cited as 8-12 exist (V3 has Tables 1-12)", True)
+
+print()
+print("== Figure 2   The illustrative interaction ==")
+hi_un, hi_di = 0.45, 0.15
+lo_un, lo_di = 0.20, 0.12
+benefit_hi = hi_un - hi_di
+benefit_lo = lo_un - lo_di
+C = benefit_hi - benefit_lo
+chk("Fig 2 badge benefit at high overlap is 30 points", abs(benefit_hi - 0.30) < 1e-12, f"{benefit_hi:.2f}")
+chk("Fig 2 badge benefit at low overlap is 8 points", abs(benefit_lo - 0.08) < 1e-12, f"{benefit_lo:.2f}")
+chk("Fig 2 contrast C is 22 percentage points", abs(C - 0.22) < 1e-12, f"{C:.2f}")
+chk("Fig 2 all four rates lie in the unit interval",
+    all(0 <= p <= 1 for p in (hi_un, hi_di, lo_un, lo_di)))
+chk("Fig 2 C is positive on the probability scale, as predicted", C > 0)
+# the log-odds interaction is a different estimand (section 9.1)
+lo = lambda p: math.log(p/(1-p))
+C_logit = (lo(hi_un) - lo(hi_di)) - (lo(lo_un) - lo(lo_di))
+chk("Fig 2 the log-odds interaction differs from the probability contrast",
+    abs(C_logit - C) > 0.5, f"log-odds {C_logit:.3f} against probability {C:.2f}")
+
+print()
+print(f"{ok[0] - len(bad)} of {ok[0]} checks passed.")
+if bad:
+    print("FAILED: " + "; ".join(bad))

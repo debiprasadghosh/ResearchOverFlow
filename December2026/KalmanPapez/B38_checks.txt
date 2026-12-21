@@ -1,0 +1,128 @@
+"""Independent checks for B38 V2 ("Which Question Will Tomorrow Ask?").
+Exact rational arithmetic, standard library only. Written separately from the author's B38.py.
+Run: python3 B38_checks.py   (prints one line per check, exits non-zero on any failure)."""
+from fractions import Fraction as F
+from itertools import permutations, combinations
+from math import comb, factorial
+import sys
+
+results = []
+def check(name, cond, detail=''):
+    results.append((name, bool(cond)))
+    print(('PASS ' if cond else 'FAIL ') + name + (('   ' + detail) if detail else ''))
+
+P_RESCUE = F(1, 5)
+
+# ---------- Section 4: two worlds with identical margins ----------
+def world(a):
+    # cells: (question, backup) -> probability ; M = backup missing
+    return {('X', 'M'): a, ('X', 'P'): F(1, 2) - a, ('Y', 'M'): F(1, 2) - a, ('Y', 'P'): a}
+
+def gain(w, cue):
+    # coupled comparison: rescue (prob 1/5, independent) makes the trace usable;
+    # payoff 1 if answered, fallback 0; backup answers when present.
+    g = F(0)
+    for (q, b), p in w.items():
+        for rescue, pr in ((1, P_RESCUE), (0, 1 - P_RESCUE)):
+            with_reh = 1 if b == 'P' else (1 if (rescue and q == cue) else 0)
+            without = 1 if b == 'P' else 0
+            g += p * pr * (with_reh - without)
+    return g
+
+W1, W2 = world(F(2, 5)), world(F(1, 10))
+for nm, w in (('World 1', W1), ('World 2', W2)):
+    check(f'{nm}: cells sum to 1', sum(w.values()) == 1)
+    check(f'{nm}: Pr(ask X) = 1/2', w[('X', 'M')] + w[('X', 'P')] == F(1, 2))
+    check(f'{nm}: Pr(backup missing) = 1/2', w[('X', 'M')] + w[('Y', 'M')] == F(1, 2))
+check('World 1 gains 0.08 and 0.02', (gain(W1, 'X'), gain(W1, 'Y')) == (F(2, 25), F(1, 50)))
+check('World 2 gains 0.02 and 0.08', (gain(W2, 'X'), gain(W2, 'Y')) == (F(1, 50), F(2, 25)))
+ok = all(gain(world(F(k, 100)), 'X') == F(1, 5) * F(k, 100) and gain(world(F(k, 100)), 'Y') == F(1, 5) * (F(1, 2) - F(k, 100)) for k in range(0, 51))
+check('G_X = 0.20a and G_Y = 0.20(0.5 - a) for a = 0..0.5 in steps of 0.01', ok)
+check('Preferred cue switches exactly at a = 0.25', gain(world(F(1, 4)), 'X') == gain(world(F(1, 4)), 'Y'))
+check('Payoff gap between traces is 0.06 in each world', gain(W1, 'X') - gain(W1, 'Y') == F(3, 50) == gain(W2, 'Y') - gain(W2, 'X'))
+# rescue frequency identical: Pr(rescue) = 1/5 and Pr(rescue AND missing) identical
+check('Frequency of successful rescue identical in both worlds (1/5 * 1/2)', all(F(1, 5) * (w[('X', 'M')] + w[('Y', 'M')]) == F(1, 10) for w in (W1, W2)))
+# mean regret of any margin-only rule
+ok = all(F(1, 2) * (1 - p) * F(3, 50) + F(1, 2) * p * F(3, 50) == F(3, 100) for p in [F(k, 20) for k in range(21)])
+check('Any margin-only rule (choose X with prob p) has mean regret 0.03', ok)
+# covariance identity
+def cov(w):
+    ex = w[('X', 'M')] + w[('X', 'P')]; em = w[('X', 'M')] + w[('Y', 'M')]
+    return w[('X', 'M')] - ex * em
+ok = all(gain(world(F(k, 100)), 'X') - gain(world(F(k, 100)), 'Y') == F(2, 5) * cov(world(F(k, 100))) for k in range(51))
+check('G_X - G_Y = 0.40 Cov(1_X, 1_M) for every a', ok, 'Cov = a - 1/4')
+check('Covariance is +0.15 in World 1 and -0.15 in World 2', (cov(W1), cov(W2)) == (F(3, 20), F(-3, 20)))
+
+# ---------- Section 3: coupled-comparison identity on a random finite example ----------
+# outcomes (T,S,i_with,i_without): rehearsal cannot damage i; R_i = survives only in rehearsed outcome
+import random
+rng = random.Random(38)
+ok = True
+for _ in range(200):
+    states = []
+    for _ in range(6):
+        d = F(rng.randint(-3, 5), 4)                      # Delta_i(T,S)
+        kind = rng.choice(['both', 'neither', 'R'])       # never 'only without' (no damage)
+        states.append((F(rng.randint(1, 9)), d, kind))
+    tot = sum(s[0] for s in states)
+    states = [(p / tot, d, k) for p, d, k in states]
+    # direct expected difference of outcomes: base value v(T,S) cancels; i contributes d when available
+    direct = sum(p * ((d if k in ('both', 'R') else 0) - (d if k == 'both' else 0)) for p, d, k in states)
+    pr = sum(p for p, d, k in states if k == 'R')
+    formula = sum(p * d for p, d, k in states if k == 'R')
+    cond = (formula / pr) if pr else F(0)
+    ok &= direct == formula == pr * cond
+check('G_i = E[1(R_i) Delta_i] = Pr(R_i) E[Delta_i | R_i] (200 random coupled examples)', ok)
+
+# ---------- Section 3.2: Shapley weights ----------
+ok = True
+for n in range(1, 8):
+    others = list(range(1, n))  # candidate i = 0
+    counts = {}
+    for perm in permutations(range(n)):
+        pre = frozenset(perm[:perm.index(0)])
+        counts[pre] = counts.get(pre, 0) + 1
+    for k in range(n):
+        for S in combinations(others, k):
+            ok &= F(counts.get(frozenset(S), 0), factorial(n)) == F(factorial(k) * factorial(n - k - 1), factorial(n))
+check('Random-order law gives subset of size k weight k!(n-k-1)!/n! (n = 1..7, all subsets)', ok)
+# uniform subset law differs (Banzhaf) for n >= 3
+n = 3
+check('Uniform subset sampling gives a different law for n = 3 (1/4 vs 1/3 for |S| = 0)', F(1, 2 ** (n - 1)) != F(factorial(0) * factorial(n - 1), factorial(n)))
+
+# ---------- Section 5: Table 1 ----------
+def wrong(n, p):
+    return sum(F(comb(n, k)) * p ** k * (1 - p) ** (n - k) * (1 if 2 * k < n else (F(1, 2) if 2 * k == n else 0)) for k in range(n + 1))
+def all_scenes(n, p=F(4, 5), inf=F(1, 2)):
+    return sum(F(comb(n, L)) * inf ** L * (1 - inf) ** (n - L) * wrong(L, p) for L in range(n + 1))
+check('Conditional share of X among missing draws in World 1 is 0.8', W1[('X', 'M')] / (W1[('X', 'M')] + W1[('Y', 'M')]) == F(4, 5))
+check('Zero informative draws count as a tie (error 1/2)', wrong(0, F(4, 5)) == F(1, 2))
+table = {1: ('0.200000', '0.350000', '0.012000'), 3: ('0.104000', '0.225500', '0.006240'),
+         5: ('0.057920', '0.159935', '0.003475'), 9: ('0.019581', '0.087936', '0.001175'),
+         15: ('0.004240', '0.039234', '0.000254'), 31: ('0.000088', '0.005492', '0.000005')}
+for n, (c1, c2, c3) in table.items():
+    e, u = wrong(n, F(4, 5)), all_scenes(n)
+    got = (f'{float(e):.6f}', f'{float(u):.6f}', f'{float(F(3, 50) * e):.6f}')
+    check(f'Table 1 row n = {n}', got == (c1, c2, c3), f'{got}')
+check('n = 9 exact error is 0.01958144 (abstract: 0.0196)', wrong(9, F(4, 5)) == F(1958144, 10 ** 8) and f'{float(wrong(9, F(4, 5))):.4f}' == '0.0196')
+check('n = 3 conditional error = 0.104 exactly', wrong(3, F(4, 5)) == F(104, 1000))
+check('n = 1 all-scenes error = 0.35 exactly', all_scenes(1) == F(35, 100))
+# independent sampling of question and backup -> fair vote -> error exactly 1/2 for every n
+check('Independent sampling: error exactly 1/2 for n = 0..60 (symmetric tie rule)', all(wrong(n, F(1, 2)) == F(1, 2) for n in range(61)))
+# reversed generator: error increases with n
+rev = [wrong(n, F(1, 5)) for n in (1, 3, 9, 31)]
+check('Reversed generator becomes more confidently wrong (error rises toward 1)', rev == sorted(rev) and rev[-1] > F(99, 100))
+# conditioning on failure does not change the ranking: both gains carry the same factor Pr(M)
+check('Missing-only sampling keeps the ranking (both gains = 0.2 Pr(M) Pr(Q | M))', gain(W1, 'X') == F(1, 5) * F(1, 2) * F(4, 5))
+
+# ---------- Section 7.1: experimental districts realise Figure 1 ----------
+def district(f_A, f_B):
+    # condition A (prob 1/2) -> question X ; condition B -> question Y ; f = Pr(phone fails | condition)
+    return {('X', 'M'): F(1, 2) * f_A, ('X', 'P'): F(1, 2) * (1 - f_A), ('Y', 'M'): F(1, 2) * f_B, ('Y', 'P'): F(1, 2) * (1 - f_B)}
+check('District 1 (failure 0.8 / 0.2) equals World 1', district(F(4, 5), F(1, 5)) == W1)
+check('District 2 (failure 0.2 / 0.8) equals World 2', district(F(1, 5), F(4, 5)) == W2)
+
+# ---------- author's script outputs agree with these values ----------
+fails = [r for r in results if not r[1]]
+print(f'\n{len(results)} checks, {len(results) - len(fails)} passed, {len(fails)} failed')
+sys.exit(1 if fails else 0)

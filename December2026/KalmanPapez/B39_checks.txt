@@ -1,0 +1,108 @@
+"""Independent checks for B39 V2 ("When the Body Is Still, What Learns?").
+Exact rational arithmetic, standard library only. Written separately from the author's B39.py.
+Run: python3 B39_checks.py   (prints one line per check, exits non-zero on any failure)."""
+from fractions import Fraction as F
+from itertools import product
+from math import comb
+import sys
+
+results = []
+def check(name, cond, detail=''):
+    results.append((name, bool(cond)))
+    print(('PASS ' if cond else 'FAIL ') + name + (('   ' + detail) if detail else ''))
+
+# ---------- Proposition 1 ----------
+grid = [F(k, 4) for k in range(-12, 13)]
+etas = [F(k, 4) for k in range(1, 9)]
+ok = all(e * e - (e - eta * d) ** 2 == 2 * eta * e * d - eta ** 2 * d ** 2 for e in grid for d in grid for eta in etas)
+check('e^2 - (e - eta d)^2 = 2 eta e d - eta^2 d^2 on a rational grid', ok)
+ok = True
+for e in grid:
+    if e == 0: continue
+    for d in grid:
+        if d == 0: continue
+        for eta in etas:
+            improves = (e - eta * d) ** 2 < e * e
+            rule = (e * d > 0) and (eta * abs(d) < 2 * abs(e))
+            ok &= improves == rule
+check('For eta > 0, d != 0: improvement iff sign(d) = sign(e) and eta|d| < 2|e|', ok)
+check('A step of exactly 2e flips the sign with no change in loss', all((e - 2 * e) ** 2 == e * e and (e - 2 * e) == -e for e in grid))
+# Table 1
+rows = {'Aligned': (1, F(1, 2), F(1, 4)), 'No update': (0, F(1), F(1)), 'Reversed': (-1, F(3, 2), F(9, 4)), 'Overshoot': (5, F(-3, 2), F(9, 4))}
+for nm, (d, ne, nl) in rows.items():
+    e2 = 1 - F(1, 2) * d
+    check(f'Table 1 {nm}: d = {d}, new error {float(ne)}, new loss {float(nl)}, output 0', e2 == ne and e2 ** 2 == nl and 0 * 1 + 0 == 0)
+# section 4.2 second intervention
+check('u = 1, xi = 0, C = 0, 0.1, 1 gives a^2 = 0, 0.01, 1', [(c * 1) ** 2 for c in (F(0), F(1, 10), F(1))] == [0, F(1, 100), 1])
+
+# ---------- Proposition 2 ----------
+def R_closed(q, n, eta=F(1, 2)):
+    m = 2 * q - 1
+    return (1 - eta * m) ** 2 + eta ** 2 * (1 - m * m) / n
+def R_enum(q, n, eta=F(1, 2)):
+    # enumerate every sign vector (small n) -- independent of the binomial shortcut
+    tot = F(0)
+    for signs in product((1, -1), repeat=n):
+        p = F(1)
+        for s in signs: p *= q if s == 1 else 1 - q
+        sbar = F(sum(signs), n)
+        tot += p * (1 - eta * sbar) ** 2
+    return tot
+qs = [F(k, 20) for k in range(21)]
+check('Closed form R matches enumeration of all 2^n sign vectors (n = 1..10, q on a 0.05 grid, eta = 1/2)',
+      all(R_closed(q, n) == R_enum(q, n) for q in qs for n in range(1, 11)))
+check('Closed form R matches enumeration for eta = 1/4, 1, 3/2 (n = 1..6)',
+      all(R_closed(q, n, eta) == R_enum(q, n, eta) for q in qs for n in range(1, 7) for eta in (F(1, 4), F(1), F(3, 2))))
+def binom_R(q, n, eta=F(1, 2)):
+    return sum(comb(n, k) * q ** k * (1 - q) ** (n - k) * (1 - eta * F(2 * k - n, n)) ** 2 for k in range(n + 1))
+check('Closed form matches binomial enumeration for n = 16 and 64', all(R_closed(q, n) == binom_R(q, n) for q in qs for n in (16, 64)))
+# improvement condition
+ok = all((R_closed(q, n, eta) < 1) == (2 * (2 * q - 1) > eta * ((2 * q - 1) ** 2 + (1 - (2 * q - 1) ** 2) / n)) for q in qs for n in range(1, 30) for eta in etas)
+check('R < 1 iff 2m > eta[m^2 + (1 - m^2)/n] (eta > 0)', ok)
+check('n = 1, eta = 0.5: R = 1 exactly at q = 0.625', R_closed(F(5, 8), 1) == 1)
+check('n = 1, eta = 0.5: R = 1 - m + 1/4, so improvement iff q > 0.625',
+      all(R_closed(q, 1) == 1 - (2 * q - 1) + F(1, 4) for q in qs) and all((R_closed(q, 1) < 1) == (q > F(5, 8)) for q in [F(k, 1000) for k in range(1001)]))
+check('q < 0.5 gives R > 1 for every n (eta = 0.5)', all(R_closed(q, n) > 1 for q in qs if q < F(1, 2) for n in range(1, 200)))
+check('Large-n limit (1 - eta m)^2 < 1 iff 0 < m < 2/eta', all(((1 - eta * m) ** 2 < 1) == (0 < m < 2 / eta) for m in [F(k, 10) for k in range(-10, 11)] for eta in etas))
+# Table 2
+table = {F(2, 5): ['1.4500', '1.2700', '1.2250', '1.2138'], F(1, 2): ['1.2500', '1.0625', '1.0156', '1.0039'],
+         F(3, 5): ['1.0500', '0.8700', '0.8250', '0.8138'], F(4, 5): ['0.6500', '0.5300', '0.5000', '0.4925']}
+from decimal import Decimal, ROUND_HALF_UP
+def r4(x):
+    return str((Decimal(x.numerator) / Decimal(x.denominator)).quantize(Decimal('0.0001'), rounding=ROUND_HALF_UP))
+for q, vals in table.items():
+    got = [r4(R_closed(q, n)) for n in (1, 4, 16, 64)]
+    check(f'Table 2 row q = {float(q)}', got == vals, str(got))
+check('q = 0.4, n = 64 exact value is 1.21375 (half-way case, rounded up to 1.2138)', R_closed(F(2, 5), 64) == F(121375, 100000))
+check('q = 0.6, n = 64 exact value is 0.81375 (rounded up to 0.8138)', R_closed(F(3, 5), 64) == F(81375, 100000))
+# section 6.1 sentence
+check('q = 0.6: n = 1 gives a 5% increase, n = 4 a 13% reduction', (R_closed(F(3, 5), 1), R_closed(F(3, 5), 4)) == (F(105, 100), F(87, 100)))
+check('q = 0.4: every n in Table 2 is harmful (R > 1)', all(R_closed(F(2, 5), n) > 1 for n in (1, 4, 16, 64)))
+# figure: curves at the endpoints and the crossing points
+check('Figure 1: R(0) = 2.25 and R(1) = 0.25 for every n', all(R_closed(F(0), n) == F(9, 4) and R_closed(F(1), n) == F(1, 4) for n in (1, 4, 16)))
+check("Author's 'output gain' rows: risks at q = 1, 0.625, 0 are 0.25, 1, 2.25 (n = 1)", [R_closed(q, 1) for q in (F(1), F(5, 8), F(0))] == [F(1, 4), 1, F(9, 4)])
+
+# ---------- Section 5.2: equicorrelated signs ----------
+def var_mean(m, rho, n):
+    # n variances (1 - m^2) plus n(n-1) covariances rho(1 - m^2), divided by n^2
+    return (n * (1 - m * m) + n * (n - 1) * rho * (1 - m * m)) / F(n * n)
+ok = all(var_mean(m, rho, n) == (1 - m * m) * (rho + (1 - rho) / n) for m in [F(k, 5) for k in range(-5, 6)] for rho in [F(k, 10) for k in range(11)] for n in range(1, 40))
+check('Var(mean) = (1 - m^2)[rho + (1 - rho)/n] (n variances + n(n-1) covariances)', ok)
+check('rho = 1: averaging n identical signs has the variance of one sign', all(var_mean(F(1, 5), F(1), n) == var_mean(F(1, 5), F(1), 1) for n in range(1, 40)))
+# exact check by an exchangeable model: with prob rho all signs copy one draw, else all independent
+def R_mixture(q, n, rho, eta=F(1, 2)):
+    return rho * R_closed(q, 1, eta) + (1 - rho) * R_closed(q, n, eta)
+def R_corr(q, n, rho, eta=F(1, 2)):
+    m = 2 * q - 1
+    return (1 - eta * m) ** 2 + eta ** 2 * var_mean(m, rho, n)
+check('Closed form with correlation matches an explicit exchangeable mixture model (n = 1..30)',
+      all(R_mixture(q, n, rho) == R_corr(q, n, rho) for q in qs for n in range(1, 31) for rho in (F(0), F(1, 2), F(9, 10))))
+m = F(1, 5)
+check('q = 0.6, eta = 0.5, independent large-n limit = 0.81', (1 - m / 2) ** 2 == F(81, 100))
+check('q = 0.6, eta = 0.5, rho = 0.9 large-n limit = 1.026', (1 - m / 2) ** 2 + F(1, 4) * (1 - m * m) * F(9, 10) == F(1026, 1000))
+check('V2 addition: the large-n limit at q = 0.6 is below 1 iff rho < 19/24 (about 0.79)',
+      all(((F(81, 100) + F(1, 4) * F(24, 25) * rho) < 1) == (rho < F(19, 24)) for rho in [F(k, 1000) for k in range(1001)]))
+
+fails = [r for r in results if not r[1]]
+print(f'\n{len(results)} checks, {len(results) - len(fails)} passed, {len(fails)} failed')
+sys.exit(1 if fails else 0)
