@@ -1,0 +1,172 @@
+"""B43 V2 checks: every derivation and number in 'The Missing Angle'.
+Run: python3 B43_checks.py   (NumPy only). Prints one line per check and stops on any failure."""
+import numpy as np
+from math import pi, sqrt, exp, sin, cos, atan2, isclose
+n_ok = 0
+def ok(cond, msg):
+    global n_ok
+    assert cond, 'FAILED: ' + msg
+    n_ok += 1; print(f'{n_ok:3d}  ok  {msg}')
+def u(a): return np.stack((np.cos(a), np.sin(a)), axis=-1)
+J = np.array([[0., -1.], [1., 0.]])
+rng = np.random.default_rng(43)
+
+# §2.1 two lengths leave the angle free
+th = np.linspace(0, 2*pi, 721); x = np.array([1., 0.]); Y = u(th)
+ok(np.allclose(np.linalg.norm(Y, axis=1), 1) and isclose((Y@x).min(), -1) and isclose((Y@x).max(), 1),
+   '§2.1 |x| = |y| = 1 for every θ while ⟨x,y⟩ covers [−1, 1]')
+v1, v2 = rng.normal(size=3), rng.normal(size=3); r1, r2 = np.linalg.norm(v1), np.linalg.norm(v2)
+ok(isclose(v1@v2, r1*r2*np.cos(np.arccos(v1@v2/(r1*r2)))), '§2.1 ⟨x,y⟩ = ρσ cos θ')
+
+# §2.2 parallelogram and polarisation
+for _ in range(5):
+    a, b = rng.normal(size=4), rng.normal(size=4); N2 = lambda z: z@z
+    assert isclose(N2(a+b)+N2(a-b), 2*N2(a)+2*N2(b)) and isclose((N2(a+b)-N2(a-b))/4, a@b)
+ok(True, '§2.2 Euclidean norm satisfies the parallelogram identity and polarisation returns ⟨x,y⟩ (5 random pairs)')
+
+# §2.3 taxicab counterexample
+t1 = lambda z: np.abs(z).sum(); e1, e2 = np.array([1., 0.]), np.array([0., 1.])
+lhs, rhs = t1(e1+e2)**2 + t1(e1-e2)**2, 2*t1(e1)**2 + 2*t1(e2)**2
+ok(lhs == 8 and rhs == 4, f'§2.3 taxicab: ‖e1+e2‖² + ‖e1−e2‖² = {lhs:.0f}, 2‖e1‖² + 2‖e2‖² = {rhs:.0f}')
+
+# §3 alignment and signed bearing
+for _ in range(20):
+    t, p = rng.uniform(-pi, pi, 2); h, g = u(t), u(p)
+    assert isclose(h@g, cos(p-t), abs_tol=1e-12) and isclose((J@h)@g, sin(p-t), abs_tol=1e-12)
+    assert isclose(atan2((J@h)@g, h@g), (p-t+pi) % (2*pi) - pi, abs_tol=1e-9)
+ok(True, '§3 c = hᵀg = cos Δ, s = (Jh)ᵀg = sin Δ, atan2(s, c) = Δ (20 random pairs)')
+ok(np.allclose(J@np.array([2., 3.]), [-3., 2.]), '§3 J(a, b) = (−b, a)')
+h = u(0.); gL, gR = u(pi/3), u(-pi/3)
+ok(isclose(h@gL, .5) and isclose(h@gR, .5) and isclose((J@h)@gL, sqrt(3)/2) and isclose((J@h)@gR, -sqrt(3)/2),
+   'Figure 1: c = 0.500 for both goals, s = +0.866 and −0.866')
+
+# Proposition 1 reflection test
+for _ in range(20):
+    t, al = rng.uniform(-pi, pi), rng.uniform(1e-3, pi-1e-3)
+    h, gp, gm = u(t), u(t+al), u(t-al)
+    R = 2*np.outer(h, h) - np.eye(2)          # reflection about the line through h
+    assert np.allclose(R@gp, gm) and isclose(h@gp, h@gm) and isclose((J@h)@gp, -((J@h)@gm))
+ok(True, 'Prop 1: reflection about h maps +α to −α, keeps lengths and c, negates s (20 cases)')
+for p_left in (0., .3, .5, .9, 1.):
+    acc = .5*(p_left + (1-p_left))
+    assert acc == .5
+ok(True, 'Prop 1: any reader (deterministic or randomised) scores exactly 50% on a balanced mirror pair')
+
+# Proposition 2 exact recovery
+for N in (3, 4, 5, 8, 16, 64):
+    ph = 2*pi*np.arange(N)/N; U = u(ph)
+    assert np.allclose(U.sum(0), 0) and np.allclose(U.T@U, N/2*np.eye(2))
+    for t in np.linspace(-3, 3, 13):
+        a, b, gain = .6, 2., 3.
+        r = b + a*np.cos(t-ph); m = 2/N*r@U
+        assert np.allclose(m, a*u(t)) and np.allclose(2/N*(gain*r)@U, gain*a*u(t)) and (r >= 0).all()
+ok(True, 'Prop 2: Σu = 0, Σuuᵀ = (N/2)I and m = a·u(θ), gain rescales m (N = 3, 4, 5, 8, 16, 64)')
+U2 = u(np.array([0., pi])); ok(not np.allclose(U2.T@U2, np.eye(2)), 'Prop 2: N = 2 fails the outer-product step, so N ≥ 3 is needed')
+
+# Proposition 3 mixed population
+M = 20000; tt = 2*pi*np.arange(M)/M
+def K(a, b, D):
+    f = a*np.cos(tt) + b*np.cos(2*tt); fD = a*np.cos(tt+D) + b*np.cos(2*(tt+D))
+    return (f@fD)/(f@f)
+for a, b in ((1, 1), (1, .25), (.3, 1), (1, 0), (0, 1)):
+    for D in np.linspace(0, 2*pi, 25):
+        assert isclose(K(a, b, D), (a*a*cos(D) + b*b*cos(2*D))/(a*a+b*b), abs_tol=1e-9)
+ok(True, 'Prop 3: K(Δ) = [a² cos Δ + b² cos 2Δ]/(a² + b²) by quadrature (5 (a,b) pairs × 25 Δ)')
+ok(isclose(K(1, 1, pi/2), -.5, abs_tol=1e-12), 'Prop 3: a = b, Δ = 90° gives K = −1/2 while cos 90° = 0')
+f = lambda t, a, b: a*np.cos(t) + b*np.cos(2*t)
+for t0 in (0.4, 2.0, -2.5):
+    pop = f(t0 - tt, 1, 1); est = np.angle((pop*np.exp(1j*tt)).sum())
+    assert isclose(est, t0, abs_tol=1e-9)
+ok(True, 'Prop 3: first-harmonic readout of the a = b population returns the heading')
+ok(np.allclose(f(tt, 0, 1), f(tt+pi, 0, 1)), 'Prop 3: with a = 0 the pattern repeats after half a turn')
+# shape of the a = b tuning curve and the single-peaked bound (added in V2)
+y = f(tt, 1, 1); lo = y.min()
+ok(isclose(y[M//2], 0, abs_tol=1e-9) and isclose(lo, -9/8, abs_tol=1e-6) and isclose((0-lo)/(2-lo), .36, abs_tol=1e-6),
+   'V2 note: a = b tuning has a second peak at the opposite heading, 36% of the main peak above the minimum')
+def peaks(a, b):
+    y = f(tt, a, b); return int(((y > np.roll(y, 1)) & (y > np.roll(y, -1))).sum())
+ok(peaks(1, .25) == 1 and peaks(1, .26) == 2 and peaks(1, -.26) == 2 and peaks(1, .2) == 1,
+   'V2 note: a cos t + b cos 2t has one peak exactly when |b| ≤ a/4')
+k90 = [(-b*b)/(1+b*b) for b in np.linspace(0, .25, 101)]
+ok(isclose(min(k90), -1/17) and max(k90) == 0, 'V2 note: with single-peaked tuning K(90°) lies in [−1/17, 0] (−1/17 ≈ −0.059)')
+
+# §5.3 drift identities and the 3D remark
+for _ in range(10):
+    t, p, be = rng.uniform(-pi, pi, 3)
+    assert isclose(((p+be)-(t+be)), p-t) and isclose(p-(t+be), (p-t)-be)
+ok(True, '§5.3 shared rotation leaves Δ unchanged; heading drift alone shifts it by −β')
+nz = np.array([0., 0., 1.])
+for _ in range(20):
+    t, p = rng.uniform(-pi, pi, 2)
+    hh = np.r_[u(t), 0.]; gg = np.r_[u(p), 0.]
+    assert isclose(nz@np.cross(hh, gg), sin(p-t), abs_tol=1e-12)
+    h3 = rng.normal(size=3); g3 = rng.normal(size=3); h3 /= np.linalg.norm(h3); g3 /= np.linalg.norm(g3)
+    hp, gp = h3[:2], g3[:2]; d = atan2(hp[0]*gp[1]-hp[1]*gp[0], hp@gp)
+    assert isclose(nz@np.cross(h3, g3), np.linalg.norm(hp)*np.linalg.norm(gp)*sin(d), abs_tol=1e-12)
+ok(True, '§5.3 n·(h × g) = sin Δ for horizontal unit vectors, and = |h_p||g_p| sin Δ before renormalising (sign kept)')
+
+# Theorem 1
+def sm(S): E = np.exp(S - S.max(1, keepdims=True)); return E/E.sum(1, keepdims=True)
+def ell(P): i = np.arange(len(P)); return np.log(P[i, (i+1) % len(P)]/P[i, i-1])
+for N in (3, 4, 5, 8, 12, 64):
+    for _ in range(50):
+        Z = rng.normal(size=(N, 7)); S = Z@Z.T + rng.normal()   # symmetric
+        l = ell(sm(S)); assert abs(l.sum()) < 1e-9
+        for L in (-2., .3, 1.7):
+            assert np.abs(l - L).max() >= abs(L) - 1e-9
+    for L in (-2., .3, 1.7):
+        assert isclose(np.abs(ell(sm(np.zeros((N, N)))) - L).max(), abs(L))
+        ph = 2*pi*np.arange(N)/N; assert isclose(np.abs(ell(sm(3*np.cos(ph[None, :]-ph[:, None]))) - L).max(), abs(L), abs_tol=1e-9)
+ok(True, 'Thm 1: Σℓ = 0 for symmetric S, worst error ≥ |L|, attained by constant and cosine scores (N = 3…64)')
+for N in (5, 8):
+    S = rng.normal(size=(N, N)); i = np.arange(N)
+    circ = (S[i, (i+1) % N] - S[(i+1) % N, i]).sum()
+    assert isclose(ell(sm(S)).sum(), circ, abs_tol=1e-9)
+    c, d = rng.normal(size=N), rng.normal(size=N)
+    assert isclose(ell(sm(S + c[:, None] + d[None, :])).sum(), circ, abs_tol=1e-9)
+ok(True, 'V2 remark: Σℓ equals the circulation Σ[S(i,i+1) − S(i+1,i)]; query or key biases leave it unchanged')
+for N in (5, 8):
+    Z = rng.normal(size=(N, 4)); S = Z@Z.T; P = sm(S); i = np.arange(N)
+    pi_ = np.exp(S).sum(1); pi_ /= pi_.sum(); F = pi_[:, None]*P
+    cyc = np.log(np.prod(P[i, (i+1) % N])/np.prod(P[(i+1) % N, i]))
+    assert np.allclose(F, F.T) and isclose(cyc, ell(P).sum(), abs_tol=1e-9) and abs(cyc) < 1e-9
+ok(True, '§7.2 softmax of a symmetric score is reversible (π ∝ row normaliser) and Σℓ is the log Kolmogorov cycle ratio')
+
+# Corollary and Figure 2
+for N in (3, 4, 8, 16, 64):
+    al = 2*pi/N; H = u(al*np.arange(N))
+    for kap, lam in ((2, 0), (2, 1), (0.5, -1.3), (3, 2.2)):
+        Q = kap*H + lam*H@J.T; S = Q@H.T
+        d = (np.arange(N)[None, :] - np.arange(N)[:, None])*al
+        assert np.allclose(S, kap*np.cos(d) + lam*np.sin(d))
+        assert np.allclose(ell(sm(S)), 2*lam*sin(al))
+    L = 1.234; assert np.allclose(ell(sm((L/(2*sin(al)))*np.sin(d))), L)
+ok(True, 'Corollary: S(i,j) = κ cos + λ sin and ℓ = 2λ sin α at every state; λ = L/(2 sin α) realises any L')
+ok(isclose(2*sin(pi), 0, abs_tol=1e-12), 'Corollary: N = 2 gives sin α = 0, so N ≥ 3 is needed')
+H = u(pi/4*np.arange(8)); P0 = sm(2*H@H.T); P1 = sm((2*H + H@J.T)@H.T); Pm = sm((2*H - H@J.T)@H.T)
+ok(round(P0[3, 2], 3) == .226 and isclose(P0[3, 2], P0[3, 4]), f'Figure 2: λ = 0, state 3 → 2 and 4 both {P0[3,2]:.4f}')
+ok(round(P1[3, 2], 3) == .094 and round(P1[3, 4], 3) == .386, f'Figure 2: λ = 1, state 3 → 2 is {P1[3,2]:.4f}, → 4 is {P1[3,4]:.4f}')
+ok(isclose(P1[3, 4]/P1[3, 2], exp(sqrt(2))) and round(exp(sqrt(2)), 2) == 4.11, f'Figure 2: odds ratio = exp(√2) = {exp(sqrt(2)):.4f}')
+ok(isclose(Pm[3, 2], P1[3, 4]) and isclose(Pm[3, 4], P1[3, 2]), 'Figure 2: λ → −λ reverses the preference')
+
+# §8.3 antisymmetric part
+B = rng.normal(size=(4, 4)); B = B - B.T; xx, yy = rng.normal(size=4), rng.normal(size=4)
+ok(isclose(xx@B@yy, -(yy@B@xx)), '§8.3 antisymmetric B: xᵀBy = −yᵀBx')
+ok(np.allclose(J.T, -J), 'V2 link: the §7.3 quarter-turn term is the planar case B = λJᵀ')
+
+# §9.3 harmonics and separable models
+D = np.deg2rad(np.array([45., 90., 135.]))
+ok(np.allclose(np.cos(3*D), np.cos(-3*D)) and np.allclose(np.sin(2*D), -np.sin(-2*D)),
+   '§9.3 cos 3Δ is unchanged by reflection; every sin kΔ changes sign (V2 wording fix)')
+th_ = np.repeat(np.arange(8)*pi/4, 8); ps_ = np.tile(np.arange(8)*pi/4, 8)
+Xs = [np.ones(64)] + [fn(k*v) for v in (th_, ps_) for k in (1, 2, 3, 4) for fn in (np.cos, np.sin)]
+X = np.column_stack(Xs); yv = np.sin(ps_ - th_); res = yv - X@np.linalg.lstsq(X, yv, rcond=None)[0]
+ok(np.abs(res).max() > .99, '§9.3 sin Δ is not representable by separate heading and goal tuning (additive fit leaves it intact)')
+
+# §10.1 and §11.1
+Ls = [2*sin(2*pi/N) for N in (8, 16, 32, 64)]
+lams = [1/(2*sin(2*pi/N)) for N in (8, 16, 32, 64)]
+ok(all(a > b for a, b in zip(Ls, Ls[1:])) and all(a < b for a, b in zip(lams, lams[1:])),
+   '§10.1 fixed λ: L falls with N; fixed L: λ grows with N')
+ok(min(abs(359-1), 360-abs(359-1)) == 2, '§11.1 359° and 1° are 2° apart on the circle')
+print(f'\nAll {n_ok} checks passed.')
