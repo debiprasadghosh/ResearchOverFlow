@@ -1,0 +1,348 @@
+"""Exact checks for Series C papers C05-C08 (V1 maths held in V2).
+Standard library only; every number is a Fraction. Run: python3 C05_C08_checks.py"""
+from fractions import Fraction as Fr
+from itertools import product
+import random
+
+results = []
+def check(paper, name, cond):
+    results.append((paper, name, bool(cond)))
+
+pos = lambda x: x if x > 0 else Fr(0)
+
+# ---------------------------------------------------------------- C05
+P = 'C05'
+# Prop 1: Cov(delta, e_j) = gamma p_j [V(j) - E V(y)] with constant reward, over random cases
+rng = random.Random(5)
+ok = True
+for _ in range(500):
+    n = rng.randint(2, 5)
+    w = [Fr(rng.randint(1, 9)) for _ in range(n)]; p = [x / sum(w) for x in w]
+    V = [Fr(rng.randint(-9, 9)) for _ in range(n)]
+    g = Fr(rng.randint(0, 9), 10); r = Fr(rng.randint(-5, 5)); Q = Fr(rng.randint(-9, 9))
+    T = [Fr(rng.randint(0, 5)) for _ in range(n)]
+    EV = sum(pi * vi for pi, vi in zip(p, V))
+    for j in range(n):
+        d = [r + g * V[y] - Q for y in range(n)]
+        e = [(1 if y == j else 0) - T[j] for y in range(n)]
+        Ed = sum(p[y] * d[y] for y in range(n)); Ee = sum(p[y] * e[y] for y in range(n))
+        cov = sum(p[y] * (d[y] - Ed) * (e[y] - Ee) for y in range(n))
+        ok &= cov == g * p[j] * (V[j] - EV)
+check(P, 'Prop 1 covariance identity, 500 random MDP rows', ok)
+# with varying reward the extra term is Cov(r, 1{y=j})
+ok = True
+for _ in range(300):
+    n = 3; p = [Fr(1, 2), Fr(1, 3), Fr(1, 6)]
+    V = [Fr(rng.randint(-9, 9)) for _ in range(n)]; R = [Fr(rng.randint(-9, 9)) for _ in range(n)]
+    g = Fr(9, 10); Q = Fr(1)
+    EV = sum(p[y] * V[y] for y in range(n)); ER = sum(p[y] * R[y] for y in range(n))
+    for j in range(n):
+        d = [R[y] + g * V[y] - Q for y in range(n)]; ind = [1 if y == j else 0 for y in range(n)]
+        Ed = sum(p[y] * d[y] for y in range(n))
+        cov = sum(p[y] * (d[y] - Ed) * (ind[y] - p[j]) for y in range(n))
+        covr = sum(p[y] * (R[y] - ER) * (ind[y] - p[j]) for y in range(n))
+        ok &= cov == g * p[j] * (V[j] - EV) + covr
+check(P, 'Prop 1 with varying reward adds Cov(r,1{y=j})', ok)
+# worked example: V = 8, 2; gamma 0.9; Q 4.5; r 0
+g = Fr(9, 10); d1 = g * 8 - Fr(9, 2); d2 = g * 2 - Fr(9, 2)
+check(P, 'Example TD errors +2.7 and -2.7', (d1, d2) == (Fr(27, 10), Fr(-27, 10)))
+check(P, 'Example covariance 1.35', g * Fr(1, 2) * (8 - 5) == Fr(135, 100))
+check(P, 'Example Q = 4.5 equals expected target (calibrated)', Fr(1, 2) * (d1 + d2) == 0)
+# Prop 2: L(w) expansion and clipped optimum
+ok = True
+for A, B, C in product(range(0, 8), range(0, 8), range(-6, 7)):
+    A, B, C = Fr(A), Fr(B), Fr(C)
+    if C * C > A * B: continue  # second-moment matrix must be PSD
+    D = A + B - 2 * C
+    for wn in range(0, 21):
+        w = Fr(wn, 20)
+        ok &= (1 - w) ** 2 * A + w ** 2 * B + 2 * w * (1 - w) * C == A + 2 * (C - A) * w + D * w * w
+    if D > 0:
+        ws = min(max((A - C) / D, Fr(0)), Fr(1))
+        L = lambda w: A + 2 * (C - A) * w + D * w * w
+        ok &= all(L(ws) <= L(Fr(k, 200)) for k in range(201))
+    else:
+        ok &= A == B == C  # D = 0 with PSD forces equal moments
+check(P, 'Prop 2 expansion and clipped optimum over all PSD integer (A,B,C) in range', ok)
+A, B, C = Fr(4), Fr(9), Fr(5)
+check(P, 'A=4,B=9,C=5: unclipped optimum -1/3, clipped 0', (A - C) / (A + B - 2 * C) == Fr(-1, 3))
+check(P, 'Ignoring dependence gives inverse-variance weight 4/13', A / (A + B) == Fr(4, 13))
+check(P, 'Counterexample: 100^2 = 10,000 squared-error units, same argmax', 100 ** 2 == 10000 and (110 > 109) == (10 > 9))
+# depth-k backup contraction
+ok = True
+for _ in range(200):
+    gam = Fr(rng.randint(0, 9), 10); k = rng.randint(1, 4)
+    # two leaf value vectors differing by at most E; max over actions of discounted sums is nonexpansive
+    E = Fr(rng.randint(1, 9))
+    v = [Fr(rng.randint(-20, 20)) for _ in range(6)]; u = [x + Fr(rng.randint(-int(E), int(E))) for x in v]
+    a = max(gam ** k * x for x in v); b = max(gam ** k * x for x in u)
+    ok &= abs(a - b) <= gam ** k * E
+check(P, 'Depth-k backup bound gamma^k E (max is nonexpansive)', ok)
+# OpAL example
+sc = lambda bg, bn, G, N: bg * G - bn * N
+check(P, 'OpAL equal gains favour second (1 vs 2)', sc(1, 1, 5, 4) < sc(1, 1, 3, 1))
+check(P, 'OpAL doubled approach gain: 6 vs 5 favours first', (sc(2, 1, 5, 4), sc(2, 1, 3, 1)) == (6, 5))
+# Theorem 1
+Fv = lambda q, b, c: q * pos(b - c)
+Fh = lambda q, b, c: pos(q * b - c)
+ok = True; okcor_below = True; okcor_above = True; cross_signs = set()
+for bn in range(0, 13):
+    for cn in range(0, 13):
+        b, c = Fr(bn), Fr(cn)
+        for qn in range(0, 21):
+            q = Fr(qn, 20)
+            ok &= Fv(q, b, c) >= Fh(q, b, c)
+            if b > c:
+                ok &= Fv(q, b, c) - Fh(q, b, c) == min(q * (b - c), c * (1 - q))
+            else:
+                ok &= Fv(q, b, c) == 0 == Fh(q, b, c)
+        if b > c > 0:
+            th = c / b
+            Dq = lambda q: Fv(q, b, c) - Fh(q, b, c)
+            for q0n, q1n in product(range(21), range(21)):
+                q0, q1 = Fr(q0n, 20), Fr(q1n, 20)
+                if q1 <= q0: continue
+                if q1 <= th: okcor_below &= Dq(q1) - Dq(q0) > 0
+                elif q0 >= th: okcor_above &= Dq(q1) - Dq(q0) < 0
+                else: cross_signs.add((Dq(q1) - Dq(q0) > 0) - (Dq(q1) - Dq(q0) < 0))
+check(P, 'Theorem 1: D(q) = min{q(b-c), c(1-q)} for b > c, both zero for b <= c, D >= 0', ok)
+check(P, 'Corollary: both q0,q1 at or below c/b -> visibility raises rehearsal value', okcor_below)
+check(P, 'Corollary: both q0,q1 at or above c/b -> visibility lowers it (c > 0)', okcor_above)
+check(P, 'Corollary (V2 wording): a rescue that crosses c/b can go either way', cross_signs >= {1, -1})
+b, c = Fr(10), Fr(7)
+D = lambda q: Fv(q, b, c) - Fh(q, b, c)
+check(P, 'Crossing example: 0.2->0.8 raises D (0.6->1.4), 0.6->0.8 lowers it (1.8->1.4)',
+      (D(Fr(2, 10)), D(Fr(8, 10)), D(Fr(6, 10))) == (Fr(6, 10), Fr(14, 10), Fr(18, 10)))
+# Table 1
+rows = {'A': (Fr(2, 10), Fr(6, 10)), 'B': (Fr(8, 10), Fr(1))}
+tab = {k: (Fv(q0, b, c), Fv(q1, b, c), Fh(q0, b, c), Fh(q1, b, c)) for k, (q0, q1) in rows.items()}
+check(P, 'Table 1 row A: visible 0.6->1.8, hidden 0->0, gains 1.2 and 0',
+      tab['A'] == (Fr(6, 10), Fr(18, 10), 0, 0))
+check(P, 'Table 1 row B: visible 2.4->3.0, hidden 1->3, gains 0.6 and 2.0',
+      tab['B'] == (Fr(24, 10), Fr(3), Fr(1), Fr(3)))
+check(P, 'Hidden purchase threshold 0.70', c / b == Fr(7, 10))
+def total(qA, qB, f, pA=Fr(1, 2)): return pA * f(qA) + (1 - pA) * f(qB)
+vis = lambda q: Fv(q, b, c); hid = lambda q: Fh(q, b, c)
+free = lambda q: q * b; forced = lambda q: q * b - c
+check(P, 'Sec 6 visible: protect A 2.1, protect B 1.8',
+      (total(Fr(6, 10), Fr(8, 10), vis), total(Fr(2, 10), Fr(1), vis)) == (Fr(21, 10), Fr(18, 10)))
+check(P, 'Sec 6 hidden: protect A 0.5, protect B 1.5',
+      (total(Fr(6, 10), Fr(8, 10), hid), total(Fr(2, 10), Fr(1), hid)) == (Fr(1, 2), Fr(3, 2)))
+# 6.1 threshold p > 1/3 (visible) and B for all p < 1 (hidden)
+ok = True
+for k in range(0, 301):
+    p = Fr(k, 300)
+    gA = p * (vis(Fr(6, 10)) - vis(Fr(2, 10))); gB = (1 - p) * (vis(Fr(1)) - vis(Fr(8, 10)))
+    ok &= (gA > gB) == (p > Fr(1, 3))
+    hA = p * (hid(Fr(6, 10)) - hid(Fr(2, 10))); hB = (1 - p) * (hid(Fr(1)) - hid(Fr(8, 10)))
+    if p < 1: ok &= hB > hA
+check(P, 'Sec 6.1: visible prefers A iff p > 1/3; hidden prefers B for all p < 1', ok)
+# 6.2 complementary pair and Shapley
+v = {(): Fr(0), ('r',): pos(0 * b - c), ('t',): pos(0 * b - c), ('r', 't'): pos(1 * b - c)}
+check(P, 'Sec 6.2: singletons 0, pair 3', (v[('r',)], v[('t',)], v[('r', 't')]) == (0, 0, 3))
+sh = Fr(1, 2) * (v[('r',)] - v[()]) + Fr(1, 2) * (v[('r', 't')] - v[('t',)])
+check(P, 'Sec 6.2: symmetric Shapley credit 1.5 each', sh == Fr(3, 2))
+# calculation-notes table
+qs = {'Neither': (Fr(2, 10), Fr(8, 10)), 'A': (Fr(6, 10), Fr(8, 10)), 'B': (Fr(2, 10), Fr(1))}
+want = {'Neither': (Fr(3, 2), Fr(1, 2), Fr(5), Fr(-2)), 'A': (Fr(21, 10), Fr(1, 2), Fr(7), Fr(0)),
+        'B': (Fr(18, 10), Fr(3, 2), Fr(6), Fr(-1))}
+for k, (qA, qB) in qs.items():
+    got = tuple(total(qA, qB, f) for f in (vis, hid, free, forced))
+    check(P, f'Calculation table row {k}: {", ".join(str(float(x)) for x in want[k])}', got == want[k])
+check(P, 'Table 2: free reads favour A (7 > 6); forced fee favours A (0 > -1)', Fr(7) > 6 and Fr(0) > -1)
+check(P, 'Max worthwhile protection fee: visible 0.6, hidden 1.0',
+      (Fr(21, 10) - Fr(3, 2), Fr(3, 2) - Fr(1, 2)) == (Fr(6, 10), Fr(1)))
+
+# ---------------------------------------------------------------- C06
+P = 'C06'
+S = [-1, 1]
+cells = list(product(S, S, S))  # (t, c, p)
+basis = {'1': lambda t, c, p: 1, 't': lambda t, c, p: t, 'c': lambda t, c, p: c, 'p': lambda t, c, p: p,
+         'tc': lambda t, c, p: t * c, 'tp': lambda t, c, p: t * p, 'cp': lambda t, c, p: c * p, 'tcp': lambda t, c, p: t * c * p}
+ok = all(sum(basis[a](*x) * basis[b](*x) for x in cells) == (8 if a == b else 0) for a in basis for b in basis)
+check(P, 'Prop 1: the eight sign products are orthonormal under the 1/8 inner product', ok)
+ok = True
+for _ in range(300):
+    co = {k: Fr(rng.randint(-9, 9), rng.randint(1, 4)) for k in basis}
+    m = {x: sum(co[k] * basis[k](*x) for k in basis) for x in cells}
+    # least squares on {1,t,c,p} = projection; error = b1^2+b2^2+b3^2+d^2
+    proj = {k: sum(m[x] * basis[k](*x) for x in cells) / 8 for k in ('1', 't', 'c', 'p')}
+    mse = sum((m[x] - sum(proj[k] * basis[k](*x) for k in proj)) ** 2 for x in cells) / 8
+    ok &= mse == co['tc'] ** 2 + co['tp'] ** 2 + co['cp'] ** 2 + co['tcp'] ** 2
+    L = lambda t, c: m[(t, c, 1)] - m[(t, c, -1)]
+    ok &= all(L(t, c) == 2 * (co['p'] + co['tp'] * t + co['cp'] * c + co['tcp'] * t * c) for t in S for c in S)
+    K = lambda t: L(t, 1) - L(t, -1)
+    ok &= all(K(t) == 4 * (co['cp'] + co['tcp'] * t) for t in S) and K(1) - K(-1) == 8 * co['tcp']
+check(P, 'Prop 1 MSE and Theorem 1 (L, K, K(+1)-K(-1)=8d), 300 random coefficient sets', ok)
+# Table 2 (t: +1 associative; c: +1 matrix; p: +1 D1)
+m = {(1, 1, 1): 6, (1, 1, -1): -2, (1, -1, 1): -2, (1, -1, -1): 6,
+     (-1, 1, 1): 3, (-1, 1, -1): -5, (-1, -1, 1): -5, (-1, -1, -1): 3}
+co = {k: Fr(sum(m[x] * basis[k](*x) for x in cells), 8) for k in basis}
+check(P, 'Table 2 coefficients: intercept 0.5, territory 1.5, cp 4, all others 0',
+      co == {'1': Fr(1, 2), 't': Fr(3, 2), 'c': 0, 'p': 0, 'tc': 0, 'tp': 0, 'cp': 4, 'tcp': 0})
+L = lambda t, c: m[(t, c, 1)] - m[(t, c, -1)]
+check(P, 'Table 2 L column: +8, -8, +8, -8', [L(1, 1), L(1, -1), L(-1, 1), L(-1, -1)] == [8, -8, 8, -8])
+check(P, 'Average D1-D2 difference 0 in each territory; K = 16 in each', all(L(t, 1) + L(t, -1) == 0 and L(t, 1) - L(t, -1) == 16 for t in S))
+check(P, 'Additive model misses by RMS 4', co['cp'] ** 2 == 16)
+check(P, '80/20 matrix:striosome pooled difference 4.8', Fr(8, 10) * 8 + Fr(2, 10) * (-8) == Fr(48, 10))
+# 5.1 predict the eighth
+pred = m[(-1, -1, 1)] - (L(-1, 1) - (L(1, 1) - L(1, -1)))
+check(P, 'Sec 5.1: transfer predicts missing sensorimotor-striosome D2 mean +3', pred == 3)
+m2 = dict(m); m2[(-1, -1, -1)] = 7
+K2 = (m2[(-1, 1, 1)] - m2[(-1, 1, -1)]) - (m2[(-1, -1, 1)] - m2[(-1, -1, -1)])
+check(P, 'Sec 5.1: observed +7 gives K = 20 and d = -0.5', K2 == 20 and Fr(16 - K2, 8) == Fr(-1, 2))
+# seven means determine the eighth when d = 0: every 7x7 minor of the Hadamard design is nonsingular
+def det(M):
+    M = [row[:] for row in M]; n = len(M); dt = Fr(1)
+    for i in range(n):
+        piv = next((r for r in range(i, n) if M[r][i] != 0), None)
+        if piv is None: return Fr(0)
+        if piv != i: M[i], M[piv] = M[piv], M[i]; dt = -dt
+        dt *= M[i][i]
+        for r in range(i + 1, n):
+            f = M[r][i] / M[i][i]
+            for cc in range(i, n): M[r][cc] -= f * M[i][cc]
+    return dt
+keys7 = ['1', 't', 'c', 'p', 'tc', 'tp', 'cp']
+ok = all(det([[Fr(basis[k](*x)) for k in keys7] for x in cells if x != drop]) != 0 for drop in cells)
+check(P, 'With d = 0, any seven cells identify all seven coefficients (so predict the eighth)', ok)
+# 5.2 half fraction p = tc
+half = [x for x in cells if x[2] == x[0] * x[1]]
+ok = all(sum(1 for x in half if (x[i], x[j]) == (a, b2)) == 1 for i, j in ((0, 1), (0, 2), (1, 2)) for a in S for b2 in S)
+check(P, 'Sec 5.2: half fraction p = tc is pairwise balanced (each pair of labels, all four combos once)', ok)
+check(P, 'Sec 5.2: tcp = 1 on every retained cell (intercept aliased with d)', all(x[0] * x[1] * x[2] == 1 for x in half))
+check(P, 'Sec 5.2 (V2 addition): t = cp on every retained cell, so territory is aliased with b3',
+      all(x[0] == x[1] * x[2] and x[1] == x[0] * x[2] and x[2] == x[0] * x[1] for x in half))
+
+# ---------------------------------------------------------------- C07
+P = 'C07'
+TQ = list(product(S, S))
+ok = True
+for _ in range(300):
+    Kv = {x: Fr(rng.randint(-20, 20), rng.randint(1, 3)) for x in TQ}
+    kap = sum(Kv.values()) / 4; u = sum(Kv[x] * x[0] for x in TQ) / 4
+    v_ = sum(Kv[x] * x[1] for x in TQ) / 4; w_ = sum(Kv[x] * x[0] * x[1] for x in TQ) / 4
+    ok &= all(Kv[(t, q)] == kap + u * t + v_ * q + w_ * t * q for t, q in TQ)
+    ok &= Kv[(1, 1)] - Kv[(-1, -1)] == 2 * (u + v_)
+    ok &= sum((Kv[x] - kap) ** 2 for x in TQ) / 4 == u * u + v_ * v_ + w_ * w_
+    ok &= all(sum((Kv[x] - kc) ** 2 for x in TQ) / 4 == u * u + v_ * v_ + w_ * w_ + (kc - kap) ** 2 for kc in (kap - 1, kap + Fr(1, 3)))
+    ok &= max(abs(Kv[x] - kap) for x in TQ) == abs(u) + abs(v_) + abs(w_)
+    ok &= all(Kv[(1, q)] - Kv[(-1, q)] == 2 * (u + w_ * q) for q in S)
+check(P, 'Decomposition, diagonal 2(u+v), Prop 2 MSE u^2+v^2+w^2, max|K-kappa| = |u|+|v|+|w|, territory gap 2(u+wq): 300 random tables', ok)
+ok = True
+for h in range(-10, 11):
+    kap, u, v_, w_ = Fr(4), Fr(h), Fr(-h), Fr(0)
+    K = lambda t, q: kap + u * t + v_ * q + w_ * t * q
+    ok &= K(-1, -1) == K(1, 1) == kap and K(1, -1) - K(-1, 1) == 4 * h
+check(P, 'Theorem 1: u = h, v = -h leaves both diagonal cells at kappa and separates the others by 4h', ok)
+# Table 2: (territory t: -1 motor, +1 prefrontal; task q: -1 motor, +1 cue)
+rows = {(-1, -1): (-1, 1, -3, 3), (-1, 1): (-1, 1, 0, 0), (1, -1): (-1, 1, -6, 6), (1, 1): (-1, 1, -3, 3)}
+Kt = {x: (r[3] - r[2]) - (r[1] - r[0]) for x, r in rows.items()}
+check(P, 'Table 2 K column: 4, -2, 10, 4', [Kt[(-1, -1)], Kt[(-1, 1)], Kt[(1, -1)], Kt[(1, 1)]] == [4, -2, 10, 4])
+kap = Fr(sum(Kt.values()), 4); u = Fr(sum(Kt[x] * x[0] for x in TQ), 4)
+v_ = Fr(sum(Kt[x] * x[1] for x in TQ), 4); w_ = Fr(sum(Kt[x] * x[0] * x[1] for x in TQ), 4)
+check(P, 'Table 2 coefficients kappa 4, u 3, v -3, w 0', (kap, u, v_, w_) == (4, 3, -3, 0))
+check(P, 'Unmeasured cells miss by 6 each, one with the wrong sign', abs(Kt[(-1, 1)] - 4) == 6 == abs(Kt[(1, -1)] - 4) and Kt[(-1, 1)] < 0)
+check(P, 'MSE 18, RMS about 4.24', u * u + v_ * v_ + w_ * w_ == 18 and abs(18 ** 0.5 - 4.2426) < 1e-4)
+# 4.3 link to C06: within task q, territory gap equals 8d of the C06 expansion over (t, z, e)
+ok = True
+for _ in range(100):
+    m16 = {x: Fr(rng.randint(-9, 9)) for x in product(S, S, S, S)}  # (t, z, e, q)
+    for q in S:
+        d = sum(m16[(t, z, e, q)] * t * z * e for t, z, e in product(S, S, S)) / 8
+        Kq = lambda t: (m16[(t, 1, 1, q)] - m16[(t, 1, -1, q)]) - (m16[(t, -1, 1, q)] - m16[(t, -1, -1, q)])
+        ok &= Kq(1) - Kq(-1) == 8 * d
+check(P, 'Sec 4.3: territory difference within task equals 8d of the C06 expansion', ok)
+check(P, 'Sec 4.3: d = 0 in both tasks forces u = w = 0', all((u_ + w__ == 0 and u_ - w__ == 0) == (u_ == 0 and w__ == 0) for u_ in range(-3, 4) for w__ in range(-3, 4)))
+# Prop 3
+ok = True
+for H in range(-6, 7):
+    for Aa in range(-6, 7):
+        for Bb in range(Aa, 7):
+            Ks = {H - Lv for Lv in range(Aa, Bb + 1)}
+            ok &= min(Ks) == H - Bb and max(Ks) == H - Aa
+check(P, 'Prop 3: K ranges exactly over [H - B, H - A]', ok)
+check(P, 'Prop 3 example: H 6, L in [1,5] -> K in [1,5]; L in [1,2] -> K in [4,5]', (6 - 5, 6 - 1, 6 - 2, 6 - 1) == (1, 5, 4, 5))
+# 7.1 gain and bias
+gain = lambda Bp, Bm, a: Fr(Bp - Bm, 2 * a); bias = lambda Bp, Bm: Fr(Bp + Bm, 2)
+check(P, 'Sec 7.1: +30/-10 ms at a = 100 -> gain 0.20, bias +10', (gain(30, -10, 100), bias(30, -10)) == (Fr(1, 5), 10))
+check(P, 'Sec 7.1: +40/-20 ms -> gain 0.30, bias +10', (gain(40, -20, 100), bias(40, -20)) == (Fr(3, 10), 10))
+# 8.1 scale ambiguity
+check(P, 'Sec 8.1: scaling f by k and g by 1/k leaves the update unchanged',
+      all(Fr(a) * (Fr(g) / k) * (k * Fr(f)) == Fr(a) * Fr(g) * Fr(f) for a in range(1, 4) for g in range(1, 4) for f in range(-3, 4) for k in (2, 3, 5)))
+
+# ---------------------------------------------------------------- C08
+P = 'C08'
+h = Fr(1, 10)
+post = lambda f1, f0: (h * f1 + (1 - h) * f0, h * f1 / (h * f1 + (1 - h) * f0))
+check(P, 'Sec 3.1 flash: p = 0.05, posterior stays 0.10', post(Fr(5, 100), Fr(5, 100)) == (Fr(5, 100), Fr(1, 10)))
+check(P, 'Sec 3.1 notice: p = 0.05, posterior 0.82', post(Fr(41, 100), Fr(1, 100)) == (Fr(5, 100), Fr(82, 100)))
+def BFC(ctx, probs):
+    """ctx: list of per-context gain vectors (one entry per source); probs: weights"""
+    Bv = sum(w * pos(max(g)) for g, w in zip(ctx, probs))
+    Fv_ = sum(w * max(g) for g, w in zip(ctx, probs))
+    Cv = max(sum(w * g[j] for g, w in zip(ctx, probs)) for j in range(len(ctx[0])))
+    Iv = max(sum(w * pos(g[j]) for g, w in zip(ctx, probs)) for j in range(len(ctx[0])))
+    return Bv, Fv_, Cv, Iv
+ok = True; okid = True; okcor = True
+for _ in range(2000):
+    nctx = rng.randint(1, 4); ns = rng.randint(1, 3)
+    ctx = [[Fr(rng.randint(-8, 8)) for _ in range(ns)] for _ in range(nctx)]
+    wts = [Fr(rng.randint(1, 5)) for _ in range(nctx)]; wts = [x / sum(wts) for x in wts]
+    Bv, Fv_, Cv, Iv = BFC(ctx, wts)
+    ok &= Bv >= pos(Fv_) >= pos(Cv)
+    okid &= Bv - pos(Cv) == (Bv - pos(Fv_)) + (pos(Fv_) - pos(Cv))
+    # corollary: loss zero iff a single choice (incl. skip) is optimal in every context
+    choices = [lambda g, j=j: g[j] for j in range(ns)] + [lambda g: Fr(0)]
+    single = any(all(ch(g) == max(max(g), 0) for g in ctx) for ch in choices)
+    okcor &= (Bv - pos(Cv) == 0) == single
+check(P, 'Theorem 1: B >= F+ >= C+ over 2,000 random alert classes', ok)
+check(P, 'Theorem 1: regret identity B - C+ = (B - F+) + (F+ - C+)', okid)
+check(P, 'Corollary 4.2: zero loss iff one choice (skip included) is optimal in every context', okcor)
+ex1 = BFC([[Fr(4), Fr(-6)], [Fr(-6), Fr(4)]], [Fr(1, 2)] * 2)
+check(P, 'Sec 5 / A.1 row 1: B 4, F 4, C -1; regret 4 all in second term', ex1[:3] == (4, 4, -1) and (ex1[0] - pos(ex1[1]), pos(ex1[1]) - pos(ex1[2])) == (0, 4))
+check(P, 'A.1: source-first order yields 2, read-first yields 4', ex1[3] == 2 and pos(ex1[1]) == 4)
+ex2 = BFC([[Fr(4)], [Fr(-6)]], [Fr(1, 2)] * 2)
+check(P, 'Sec 5.2 / A.1 row 2: B 2, F -1, C -1; regret 2 all in first term', ex2[:3] == (2, -1, -1) and (ex2[0] - pos(ex2[1]), pos(ex2[1]) - pos(ex2[2])) == (2, 0))
+ex3 = BFC([[Fr(4)], [Fr(4)]], [Fr(1, 2)] * 2)
+check(P, 'A.1 row 3 (perfect address): B = F = C = 4', ex3[:3] == (4, 4, 4))
+# 5.1 table
+rowsr = {Fr(1, 2): (Fr(-1), 0, 4), Fr(6, 10): (0, 0, 4), Fr(3, 4): (Fr(3, 2), Fr(3, 2), Fr(5, 2)), Fr(1): (4, 4, 0)}
+ok = all((10 * r - 6, pos(10 * r - 6), 4 - pos(10 * r - 6)) == want for r, want in rowsr.items())
+check(P, 'Sec 5.1 table: gain if read, optimal gain, loss vs perfect cue at r = 0.5, 0.6, 0.75, 1', ok)
+# the cue model: correct source w.p. r, symmetric -> net 10r - 6 from the context model
+ok = all(BFC([[Fr(4), Fr(-6)], [Fr(-6), Fr(4)]], [r, 1 - r])[2] == 10 * r - 6 for r in (Fr(1, 2), Fr(6, 10), Fr(3, 4), Fr(1)))
+check(P, 'Sec 5.1: following a cue of reliability r returns 10r - 6 (from the posterior gains)', ok)
+check(P, 'Sec 5.1: reading strictly better iff r > 0.6', all((10 * Fr(k, 100) - 6 > 0) == (Fr(k, 100) > Fr(6, 10)) for k in range(50, 101)))
+# 6.1 threshold with usage success s
+ok = True
+for sn in range(1, 101):
+    s = Fr(sn, 100)
+    for rn in range(50, 101):
+        r = Fr(rn, 100)
+        ok &= (10 * r * s - 6 > 0) == (r > Fr(6, 10) / s)
+check(P, 'Sec 6.1: threshold r > 6/(10s); reachable (r <= 1) only when s > 0.6', ok and all(Fr(6, 10) / Fr(sn, 100) >= 1 for sn in range(1, 61)))
+# 6.2 fee manipulation
+check(P, 'Sec 6.2 fee 6: r 0.5 skip (-1), r 0.75 read (+1.5)', 10 * Fr(1, 2) - 6 < 0 < 10 * Fr(3, 4) - 6)
+check(P, 'Sec 6.2 fee 8: r 0.75 still skip (-0.5); accuracy gain 25 points either way', 10 * Fr(3, 4) - 8 == Fr(-1, 2) and Fr(3, 4) - Fr(1, 2) == Fr(1, 4))
+# 7.2 same algebra as C07
+ok = True
+for _ in range(200):
+    Kv = {x: Fr(rng.randint(-9, 9)) for x in TQ}
+    kap = sum(Kv.values()) / 4; u = sum(Kv[x] * x[0] for x in TQ) / 4; v_ = sum(Kv[x] * x[1] for x in TQ) / 4; w_ = sum(Kv[x] * x[0] * x[1] for x in TQ) / 4
+    ok &= (Kv[(1, 1)] == Kv[(-1, -1)]) == (u + v_ == 0)
+    ok &= all(Kv[(j, 1)] - Kv[(j, -1)] == 2 * (v_ + w_ * j) for j in S)
+check(P, 'Sec 7.2: equal (+1,+1),(-1,-1) cells iff u + v = 0; task gap at target j is 2(v + wj)', ok)
+# 8.1 survival x routing
+R = lambda q, r, b=10, c=6: pos(q * r * b - c)
+check(P, 'Sec 8.1: q 0.6 r 1 and q 1 r 0.6 share joint success 0.6', Fr(6, 10) * 1 == 1 * Fr(6, 10))
+check(P, 'Sec 8.1: q 1, r 0.5 gives 0; r 0.8 gives 2', (R(1, Fr(1, 2)), R(1, Fr(8, 10))) == (0, 2))
+check(P, 'Sec 8.1: r 1, q 0.5 gives 0 (routing cannot help; preservation can)', R(Fr(1, 2), 1) == 0 and R(1, 1) == 4)
+
+# ---------------------------------------------------------------- report
+from collections import Counter
+cnt = Counter(p for p, _, ok in results); passed = Counter(p for p, _, ok in results if ok)
+for p, n, ok in results: print(('PASS' if ok else 'FAIL'), p, '-', n)
+print()
+for p in ('C05', 'C06', 'C07', 'C08'): print(f'{p}: {passed[p]} of {cnt[p]} checks pass')
+print(f'All: {sum(passed.values())} of {len(results)}')

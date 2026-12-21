@@ -1,0 +1,323 @@
+"""C04 "Stopping Without Unlearning": every derivation and number in the paper.
+
+Standard-library Python only. Exact arithmetic with fractions.Fraction wherever a
+claim is algebraic; floating point only for Monte Carlo cross-checks.
+
+Run:  python3 -I C04_checks.py
+"""
+
+from fractions import Fraction as F
+from itertools import product
+import random
+import math
+
+ok = fail = 0
+
+
+def check(name, cond, detail=""):
+    global ok, fail
+    if cond:
+        ok += 1
+        print("PASS", name, detail)
+    else:
+        fail += 1
+        print("FAIL", name, detail)
+
+
+# ----------------------------------------------------------------------------
+# Section 4.2  Theorem 1
+# ----------------------------------------------------------------------------
+# L(u, v) = E[a(u - S)^2 + b(v - R)^2 | X], S, R Bernoulli with means s, r.
+# Expanding:  E[a(u - S)^2] = a[(u - s)^2 + s(1 - s)].
+# So L(u, v) = a(u - s)^2 + b(v - r)^2 + a s(1-s) + b r(1-r).
+
+
+def excess(z, a, b, s, r):
+    """Loss above the unrestricted optimum when one forecast z serves both."""
+    return a * (z - s) ** 2 + b * (z - r) ** 2
+
+
+def zstar(a, b, s, r):
+    return (a * s + b * r) / (a + b)
+
+
+def dL(a, b, s, r):
+    return a * b * (s - r) ** 2 / (a + b)
+
+
+grid_w = [F(1, 4), F(1, 2), F(1), F(3), F(7, 2), F(10)]
+grid_p = [F(0), F(1, 100), F(2, 25), F(1, 4), F(53, 100), F(3, 4), F(49, 50), F(1)]
+
+# (a) the completing-the-square identity, exactly, at many z
+bad = []
+for a, b in product(grid_w, repeat=2):
+    for s, r in product(grid_p, repeat=2):
+        zs = zstar(a, b, s, r)
+        for z in grid_p + [zs, zs + F(1, 7), zs - F(2, 9)]:
+            lhs = a * (z - s) ** 2 + b * (z - r) ** 2
+            rhs = (a + b) * (z - zs) ** 2 + a * b * (s - r) ** 2 / (a + b)
+            if lhs != rhs:
+                bad.append((a, b, s, r, z))
+check("Thm1 identity a(z-s)^2+b(z-r)^2 = (a+b)(z-z*)^2 + ab(s-r)^2/(a+b)",
+      not bad, "exact over %d (a,b,s,r,z) cases" % (len(grid_w) ** 2 * len(grid_p) ** 2 * (len(grid_p) + 3)))
+
+# (b) z* is the minimiser, and the excess at z* equals dL
+bad_min = []
+bad_dl = []
+for a, b in product(grid_w, repeat=2):
+    for s, r in product(grid_p, repeat=2):
+        zs = zstar(a, b, s, r)
+        if excess(zs, a, b, s, r) != dL(a, b, s, r):
+            bad_dl.append((a, b, s, r))
+        for d in (F(-1, 3), F(-1, 50), F(1, 50), F(1, 3)):
+            if excess(zs + d, a, b, s, r) <= excess(zs, a, b, s, r):
+                bad_min.append((a, b, s, r, d))
+check("Thm1 z* = (as+br)/(a+b) is the strict minimiser", not bad_min)
+check("Thm1 excess at z* equals ab(s-r)^2/(a+b)", not bad_dl)
+
+# (c) feasibility: z* lies between s and r, hence in [0, 1]
+bad_feas = [(a, b, s, r) for a, b in product(grid_w, repeat=2)
+            for s, r in product(grid_p, repeat=2)
+            if not (min(s, r) <= zstar(a, b, s, r) <= max(s, r))]
+check("Thm1 z* is a weighted average, so feasible as a probability", not bad_feas)
+
+# (d) symmetry and the two degenerate cases
+check("Thm1 dL symmetric under (a,s)<->(b,r)",
+      all(dL(a, b, s, r) == dL(b, a, r, s)
+          for a, b in product(grid_w, repeat=2) for s, r in product(grid_p, repeat=2)))
+check("Thm1 dL = 0 exactly when s = r",
+      all((dL(a, b, s, r) == 0) == (s == r)
+          for a, b in product(grid_w, repeat=2) for s, r in product(grid_p, repeat=2)))
+
+# (e) numerical minimisation agrees with the closed form
+random.seed(4041)
+worst = 0.0
+for _ in range(2000):
+    a, b = random.uniform(0.05, 20), random.uniform(0.05, 20)
+    s, r = random.random(), random.random()
+    zs = (a * s + b * r) / (a + b)
+    best, bz = None, None
+    for i in range(0, 100001):
+        z = i / 100000
+        v = a * (z - s) ** 2 + b * (z - r) ** 2
+        if best is None or v < best:
+            best, bz = v, z
+    worst = max(worst, abs(bz - zs), abs(best - a * b * (s - r) ** 2 / (a + b)))
+check("Thm1 grid search over z matches the closed form (2000 random tasks)",
+      worst < 2e-5, "max deviation %.2e" % worst)
+
+# (f) "No conditional independence assumption is needed": vary the joint law of
+# (S, R) at fixed marginals and confirm the excess loss does not move.
+vals = []
+for cov in (F(0), F(1, 100), F(-1, 100), F(2, 100)):
+    s, r = F(3, 5), F(2, 5)
+    p11 = s * r + cov          # Pr(S=1, R=1)
+    p10, p01 = s - p11, r - p11
+    p00 = 1 - p11 - p10 - p01
+    assert min(p11, p10, p01, p00) >= 0
+    a, b = F(2), F(3)
+    zs = zstar(a, b, s, r)
+    # full conditional expected loss of the tied forecast minus that of (s, r)
+    joint = [(F(1), F(1), p11), (F(1), F(0), p10), (F(0), F(1), p01), (F(0), F(0), p00)]
+    tied = sum(p * (a * (zs - S) ** 2 + b * (zs - R) ** 2) for S, R, p in joint)
+    free = sum(p * (a * (s - S) ** 2 + b * (r - R) ** 2) for S, R, p in joint)
+    vals.append(tied - free)
+check("Thm1 excess loss does not depend on the S-R dependence (4 joint laws)",
+      len(set(vals)) == 1 and vals[0] == dL(F(2), F(3), F(3, 5), F(2, 5)),
+      "excess = %s for every law" % vals[0])
+
+# ----------------------------------------------------------------------------
+# Section 4.3  Worked example
+# ----------------------------------------------------------------------------
+a = b = F(1)
+s, r = F(98, 100), F(8, 100)
+check("4.3 cleaning notice: z* = 0.53", zstar(a, b, s, r) == F(53, 100),
+      str(zstar(a, b, s, r)))
+check("4.3 cleaning notice: extra loss = 0.405", dL(a, b, s, r) == F(405, 1000),
+      str(dL(a, b, s, r)))
+
+s2, r2 = F(98, 100), F(96, 100)
+check("4.3 permanent closure: extra loss = 0.0002", dL(a, b, s2, r2) == F(2, 10000),
+      str(dL(a, b, s2, r2)))
+check("4.3 permanent closure: z* = 0.97", zstar(a, b, s2, r2) == F(97, 100),
+      str(zstar(a, b, s2, r2)))
+check("4.3 the immediate forecast s is the same in both cases (0.98)", s == s2)
+check("4.3 the two excesses differ by a factor of 2025",
+      dL(a, b, s, r) / dL(a, b, s2, r2) == 2025,
+      str(dL(a, b, s, r) / dL(a, b, s2, r2)))
+
+# Monte Carlo on the full loss, to confirm the 0.405 figure is a loss difference
+random.seed(99)
+n = 400000
+tot_tied = tot_free = 0.0
+zs = float(zstar(a, b, s, r))
+for _ in range(n):
+    S = 1.0 if random.random() < float(s) else 0.0
+    R = 1.0 if random.random() < float(r) else 0.0
+    tot_tied += (zs - S) ** 2 + (zs - R) ** 2
+    tot_free += (float(s) - S) ** 2 + (float(r) - R) ** 2
+mc = (tot_tied - tot_free) / n
+check("4.3 Monte Carlo excess loss agrees with 0.405", abs(mc - 0.405) < 5e-3,
+      "%.4f over %d draws" % (mc, n))
+
+# ----------------------------------------------------------------------------
+# Section 4.4  One scalar with two unrestricted decoders
+# ----------------------------------------------------------------------------
+# The text says a single scalar read by two free decoders can carry a finite set
+# of contexts at no cost. Construct that for the four contexts of Table 4.
+contexts = [(F(1, 20), F(1, 20)), (F(98, 100), F(8, 100)),
+            (F(1, 10), F(9, 10)), (F(98, 100), F(96, 100))]
+codes = [F(i) for i in range(len(contexts))]
+dec_s = dict(zip(codes, [c[0] for c in contexts]))
+dec_r = dict(zip(codes, [c[1] for c in contexts]))
+check("4.4 one scalar + two free decoders reproduce all four contexts exactly",
+      all(dec_s[z] == c[0] and dec_r[z] == c[1] for z, c in zip(codes, contexts)))
+check("4.4 the same four contexts cost a shared forecast a positive amount",
+      all(dL(F(1), F(1), c[0], c[1]) > 0 for c in contexts if c[0] != c[1]))
+
+# ----------------------------------------------------------------------------
+# Section 5.1 and Table 3
+# ----------------------------------------------------------------------------
+eta, e, delta = F(2, 10), F(1), F(-1)
+
+
+def dw(m):
+    return eta * m * e * delta
+
+
+check("Table 3 row 1 (temporary barrier, m = 0): dw = 0", dw(F(0)) == 0, str(dw(F(0))))
+check("Table 3 row 2 (permanent, m = 1): dw = -0.20", dw(F(1)) == F(-2, 10), str(dw(F(1))))
+check("Table 3 row 3 (uncertain, m = 0.25): dw = -0.05", dw(F(1, 4)) == F(-5, 100), str(dw(F(1, 4))))
+check("Table 3 dw is linear in m", dw(F(1, 4)) * 4 == dw(F(1)))
+check("5.1 g does not enter dw (execution and learning are separate)",
+      all(dw(m) == eta * m * e * delta for m in (F(0), F(1, 4), F(1))))
+check("5.1 m in [0,1] keeps |dw| <= eta e |delta|",
+      all(abs(dw(F(k, 20))) <= eta * e * abs(delta) for k in range(21)))
+
+# ----------------------------------------------------------------------------
+# Section 5.2  Proposition 2
+# ----------------------------------------------------------------------------
+def total_drop(ms, eta, e, d):
+    """Sum of -eta * m * e * (-d) magnitudes: the fall in w after the sequence."""
+    return sum(eta * m * e * d for m in ms)
+
+
+bad_open = bad_gate = []
+for n_int in (1, 5, 20, 73):
+    for eta_ in (F(1, 10), F(2, 10), F(1, 2)):
+        for e_ in (F(1), F(3, 4), F(2)):
+            for d in (F(1), F(1, 2), F(7, 5)):
+                # always-open channel: m = 1 on each interruption
+                drop = total_drop([F(1)] * n_int, eta_, e_, d)
+                if drop != n_int * eta_ * e_ * d:
+                    bad_open.append((n_int, eta_, e_, d))
+                # gated: every m <= eps
+                for eps in (F(0), F(1, 100), F(1, 20), F(1, 2)):
+                    random.seed(n_int * 7 + 1)
+                    ms = [eps * F(random.randint(0, 100), 100) for _ in range(n_int)]
+                    if total_drop(ms, eta_, e_, d) > n_int * eta_ * e_ * d * eps:
+                        bad_gate.append((n_int, eps))
+check("Prop 2 always-open channel reduces w by exactly n*eta*e*d", not bad_open)
+check("Prop 2 with m <= eps the reduction is at most n*eta*e*d*eps", not bad_gate)
+check("Prop 2 worked case n=20, eta=0.2, e=1, d=1: open 4.0, gated at eps=0.05 at most 0.2",
+      total_drop([F(1)] * 20, F(2, 10), F(1), F(1)) == 4
+      and 20 * F(2, 10) * 1 * 1 * F(1, 20) == F(1, 5))
+check("Prop 2 bound is tight: m = eps every time attains it",
+      total_drop([F(1, 20)] * 20, F(2, 10), F(1), F(1)) == 20 * F(2, 10) * F(1, 20))
+
+# ----------------------------------------------------------------------------
+# Section 6.1 and Table 4
+# ----------------------------------------------------------------------------
+TABLE4 = {
+    "routine":   {"now": "open",   "next": "open",   "stop": False, "avoid": False},
+    "cleaning":  {"now": "closed", "next": "open",   "stop": True,  "avoid": False},
+    "tomorrow":  {"now": "open",   "next": "closed", "stop": False, "avoid": True},
+    "permanent": {"now": "closed", "next": "closed", "stop": True,  "avoid": True},
+}
+check("Table 4 crosses present and future: all four combinations appear once",
+      sorted((v["now"], v["next"]) for v in TABLE4.values())
+      == sorted(product(("closed", "open"), repeat=2)))
+check("Table 4 stop now tracks the present status in every row",
+      all((v["stop"]) == (v["now"] == "closed") for v in TABLE4.values()))
+check("Table 4 avoid later tracks the next-visit status in every row",
+      all((v["avoid"]) == (v["next"] == "closed") for v in TABLE4.values()))
+
+# ----------------------------------------------------------------------------
+# Section 6.2  Proposition 3
+# ----------------------------------------------------------------------------
+# One index x per condition; fixed nondecreasing f (stop) and g (avoid).
+# Claim: stop(cleaning) > stop(tomorrow)  =>  avoid(cleaning) >= avoid(tomorrow).
+
+def monotone_pairs(levels, grid):
+    """All nondecreasing maps from `levels` index positions onto `grid` values."""
+    out = []
+    for combo in product(grid, repeat=levels):
+        if all(combo[i] <= combo[i + 1] for i in range(levels - 1)):
+            out.append(combo)
+    return out
+
+
+grid = [F(k, 4) for k in range(5)]
+mons = monotone_pairs(4, grid)   # f and g as values at 4 ordered index points
+violations = 0
+tested = 0
+for f in mons:
+    for g in mons:
+        # assign the four conditions to index positions in every order
+        for order in product(range(4), repeat=2):   # (cleaning, tomorrow) positions
+            ic, it = order
+            tested += 1
+            if f[ic] > f[it] and g[ic] < g[it]:
+                violations += 1
+check("Prop 3 no common monotone index gives stop(clean) > stop(tomorrow) with "
+      "avoid(clean) < avoid(tomorrow)", violations == 0,
+      "%d (f, g, assignment) combinations tested" % tested)
+
+# the converse: a context-dependent decoder escapes it
+f_ctx = {"cleaning": F(9, 10), "tomorrow": F(1, 10)}
+g_ctx = {"cleaning": F(1, 10), "tomorrow": F(9, 10)}
+check("Prop 3 a context-dependent decoder reproduces the crossed ranking",
+      f_ctx["cleaning"] > f_ctx["tomorrow"] and g_ctx["cleaning"] < g_ctx["tomorrow"])
+
+# strictness: equality in avoid is allowed, only a strict reversal is excluded
+check("Prop 3 equal avoidance probabilities do not contradict the ordering",
+      any(f[1] > f[0] and g[1] == g[0] for f in mons for g in mons))
+
+# the two-forecast model predicts exactly Table 4's crossed pattern
+s_cond = {"cleaning": F(98, 100), "tomorrow": F(10, 100)}
+r_cond = {"cleaning": F(8, 100), "tomorrow": F(90, 100)}
+check("6.1 two-forecast model predicts the crossing Table 4 shows",
+      s_cond["cleaning"] > s_cond["tomorrow"] and r_cond["cleaning"] < r_cond["tomorrow"])
+
+# "Averaging across participants can create misleading reversals."  Build a group
+# in which every participant uses the SAME nondecreasing f and g on one index,
+# so no participant violates Proposition 3, yet the group means cross.
+f_vals = [F(0), F(5, 100), F(10, 100), F(90, 100)]     # stop, nondecreasing
+g_vals = [F(0), F(60, 100), F(62, 100), F(63, 100)]    # avoid, nondecreasing
+assert all(f_vals[i] <= f_vals[i + 1] for i in range(3))
+assert all(g_vals[i] <= g_vals[i + 1] for i in range(3))
+people = [(3, 2), (0, 1)]        # (index under cleaning, index under advance notice)
+per_person_ok = all(
+    (f_vals[ic] > f_vals[it]) <= (g_vals[ic] >= g_vals[it]) for ic, it in people)
+mean = lambda vals: sum(vals) / len(vals)
+m_stop_c = mean([f_vals[ic] for ic, _ in people])
+m_stop_t = mean([f_vals[it] for _, it in people])
+m_avoid_c = mean([g_vals[ic] for ic, _ in people])
+m_avoid_t = mean([g_vals[it] for _, it in people])
+check("6.2 no participant in the constructed group violates Proposition 3", per_person_ok)
+check("6.2 yet the group means show the crossed ranking "
+      "(averaging can create misleading reversals)",
+      m_stop_c > m_stop_t and m_avoid_c < m_avoid_t,
+      "stop %s vs %s, avoid %s vs %s" % (m_stop_c, m_stop_t, m_avoid_c, m_avoid_t))
+
+# ----------------------------------------------------------------------------
+# Cross-section consistency
+# ----------------------------------------------------------------------------
+check("4.3 and 6.1 use the same cleaning-notice forecasts (0.98, 0.08)",
+      (s, r) == (s_cond["cleaning"], r_cond["cleaning"]))
+check("Abstract claim: a cue can justify an immediate stop and almost no revision",
+      s > F(9, 10) and r < F(1, 10) and zstar(F(1), F(1), s, r) < F(6, 10))
+
+print()
+print("%d passed, %d failed" % (ok, fail))
+raise SystemExit(1 if fail else 0)
