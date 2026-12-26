@@ -1,0 +1,99 @@
+
+== A1. Settings derived from the published numbers
+  movement SD 0.0566; ratio cerebellar 1.67, deafferented 1.39; slow reach factor 3.18
+  healthy SDs: passive limb sense 0.198, prediction 0.158, vision 0.044; learning rate 0.191
+  cerebellar severity U(0.373, 1), mean 0.686; sensory loss U(0.3, 1)
+
+== A2. Checks against published results that were not used to set the model
+  reach error mm, seen/unseen: control 7.1/13.7 (fitted), deafferented 8.7/31.9  published 12.7 (not used)/32.1 (fitted)
+  unseen/seen error ratio: control 1.93, sensory (complete) 3.66, cerebellar 2.00   sway in cerebellar patients (PMC6389757): 25.8/12.7 = 2.03, 22.2/11.1 = 2.00
+  final error, abrupt 20 deg, 160 trials: control 2.0 (SD 1.0), cerebellar 7.0 (SD 4.3)   means fitted to 1.9 / 6.5; SD not used: 0.6-1.6 / 3.8-5.0
+  final error, four 5 deg steps, 160 trials: control 2.0 (SD 1.0), cerebellar 7.3 (SD 4.4)   Schlerf 1.9 / 6.5; Hanajima found no group difference for gradual shifts
+  active limb sense, Weber fraction: control 0.053 (fitted to 0.053), cerebellar 0.070  Bhanpuri 0.085 (not used)
+  aftereffect relative to control after 15 trials with vision: cerebellar 0.54 (Block and Bastian 8.1/21.1 = 0.38), complete sensory loss 1.00 (Tsay: no reliable difference)
+  aftereffect relative to control after 30 trials with vision: cerebellar 0.66 (Block and Bastian 8.1/21.1 = 0.38), complete sensory loss 1.00 (Tsay: no reliable difference)
+  aftereffect relative to control after 60 trials with vision: cerebellar 0.72 (Block and Bastian 8.1/21.1 = 0.38), complete sensory loss 1.00 (Tsay: no reliable difference)
+
+== B1. What each group shows on the crossed test (mean, SD between people)
+  measure                          Healthy         Sensory      Cerebellar           Mixed           Noisy
+  passive sense              0.198 (0.040)   0.446 (0.336)   0.197 (0.041)   0.442 (0.320)   0.195 (0.040)
+  error seen                 0.057 (0.013)   0.065 (0.015)   0.079 (0.020)   0.096 (0.027)   0.080 (0.020)
+  error unseen               0.107 (0.021)   0.167 (0.053)   0.156 (0.034)   0.253 (0.089)   0.132 (0.025)
+  vision gain                1.952 (0.480)   2.612 (0.764)   2.058 (0.514)   2.710 (0.858)   1.710 (0.449)
+  report seen repeat         0.502 (0.113)   0.504 (0.110)   0.493 (0.110)   0.500 (0.112)   0.500 (0.112)
+  report seen reverse        0.911 (0.065)   0.901 (0.067)   0.875 (0.078)   0.851 (0.084)   0.884 (0.073)
+  report unseen repeat       0.502 (0.109)   0.503 (0.116)   0.499 (0.110)   0.497 (0.111)   0.501 (0.111)
+  report unseen reverse      0.767 (0.095)   0.660 (0.126)   0.754 (0.103)   0.648 (0.119)   0.762 (0.097)
+  after seen repeat          0.826 (0.080)   0.824 (0.102)   0.588 (0.220)   0.563 (0.246)   0.817 (0.128)
+  after seen reverse         0.794 (0.082)   0.789 (0.091)   0.455 (0.219)   0.444 (0.235)   0.780 (0.115)
+  after unseen repeat        0.809 (0.160)   0.699 (0.247)   0.523 (0.231)   0.398 (0.258)   0.805 (0.185)
+  after unseen reverse       0.742 (0.126)   0.585 (0.228)   0.393 (0.210)   0.270 (0.221)   0.731 (0.151)
+
+== B2. Separating the groups: AUC sensory against cerebellar, and accuracy with mixed patients (chance 0.333)
+  vision gain alone (Romberg-like)                       40 moves  AUC 0.738 +/- 0.006   3-way 0.462 +/- 0.007   [sens 0.20 cer 0.68 mixed 0.51]
+  passive position sense alone                           20 moves  AUC 0.929 +/- 0.005   3-way 0.561 +/- 0.006   [sens 0.39 cer 0.95 mixed 0.35]
+  bedside set: position sense, errors seen and unseen    60 moves  AUC 0.941 +/- 0.005   3-way 0.743 +/- 0.008   [sens 0.71 cer 0.85 mixed 0.67]
+  reversal reports alone, vision on and off              80 moves  AUC 0.754 +/- 0.011   3-way 0.514 +/- 0.007   [sens 0.50 cer 0.62 mixed 0.43]
+  one aftereffect, vision on, repeated                   50 moves  AUC 0.852 +/- 0.007   3-way 0.521 +/- 0.009   [sens 0.90 cer 0.32 mixed 0.34]
+  crossed test, repeated movements only                 180 moves  AUC 0.850 +/- 0.006   3-way 0.568 +/- 0.005   [sens 0.82 cer 0.37 mixed 0.51]
+  crossed test, reversed movements only                 180 moves  AUC 0.952 +/- 0.007   3-way 0.697 +/- 0.006   [sens 0.91 cer 0.65 mixed 0.54]
+  crossed test, full                                    360 moves  AUC 0.951 +/- 0.007   3-way 0.696 +/- 0.007   [sens 0.89 cer 0.65 mixed 0.55]
+  bedside set + one aftereffect                         110 moves  AUC 0.971 +/- 0.003   3-way 0.780 +/- 0.005   [sens 0.82 cer 0.86 mixed 0.66]
+  bedside set + crossed test, repeated only             240 moves  AUC 0.973 +/- 0.003   3-way 0.785 +/- 0.004   [sens 0.84 cer 0.85 mixed 0.66]
+  bedside set + full crossed test                       420 moves  AUC 0.986 +/- 0.002   3-way 0.811 +/- 0.003   [sens 0.91 cer 0.86 mixed 0.66]
+  forced choice on people with neither ataxia, bedside set: position sense, errors seen and unseen: called cerebellar: healthy 0.60, noisy movement only 0.89
+  forced choice on people with neither ataxia, crossed test, full: called cerebellar: healthy 0.11, noisy movement only 0.18
+  forced choice on people with neither ataxia, bedside set + one aftereffect: called cerebellar: healthy 0.44, noisy movement only 0.71
+
+== B3. Severity: AUC when both faults are scaled down (classifier refitted at each level)
+  scale     vision gain alone (Romberg  passive position sense alo  reversal reports alone, vi  one aftereffect, vision on          crossed test, full  bedside set + one aftereff
+  0.00                           0.499                       0.510                       0.505                       0.496                       0.500                       0.503
+  0.10                           0.513                       0.537                       0.519                       0.525                       0.550                       0.551
+  0.25                           0.539                       0.613                       0.548                       0.560                       0.633                       0.643
+  0.50                           0.592                       0.746                       0.603                       0.638                       0.778                       0.794
+  0.75                           0.657                       0.860                       0.667                       0.749                       0.894                       0.913
+  1.00                           0.734                       0.928                       0.753                       0.857                       0.953                       0.971
+
+== B4. When the assumptions about cerebellar patients are wrong (classifier fitted on the original assumptions)
+  cerebellar patients                  set 3 AUC / found   set 4 AUC / found   set 5 AUC / found   set 8 AUC / found   set 9 AUC / found  set 11 AUC / found
+  as assumed                                 0.94 / 0.91         0.76 / 0.74         0.86 / 0.67         0.96 / 0.81         0.97 / 0.91         0.99 / 0.93
+  learning loss halved                       0.94 / 0.91         0.76 / 0.74         0.62 / 0.25         0.83 / 0.40         0.94 / 0.81         0.95 / 0.69
+  learning normal                            0.94 / 0.91         0.76 / 0.74         0.50 / 0.16         0.68 / 0.17         0.92 / 0.75         0.89 / 0.45
+  prediction normal                          0.92 / 0.88         0.76 / 0.74         0.86 / 0.67         0.96 / 0.81         0.97 / 0.90         0.99 / 0.93
+  learning and prediction normal             0.92 / 0.88         0.76 / 0.74         0.50 / 0.16         0.68 / 0.17         0.91 / 0.73         0.90 / 0.48
+  sets: 3 = bedside set: position sense, errors seen and unseen; 4 = reversal reports alone, vision on and off; 5 = one aftereffect, vision on, repeated; 8 = crossed test, full; 9 = bedside set + one aftereffect; 11 = bedside set + full crossed test
+  sensory patients whose learning is 25 % lower, called cerebellar: set 3 0.19, set 4 0.35, set 5 0.13, set 8 0.12, set 9 0.13, set 11 0.08
+  sensory patients whose learning is 50 % lower, called cerebellar: set 3 0.19, set 4 0.35, set 5 0.29, set 8 0.35, set 9 0.17, set 11 0.24
+  sensory patients whose learning is 75 % lower, called cerebellar: set 3 0.19, set 4 0.35, set 5 0.85, set 8 0.84, set 9 0.36, set 11 0.63
+
+== B5. Length of the session (AUC, sensory against cerebellar)
+  x0.25  set 3 0.857   set 4 0.618   set 5 0.900   set 8 0.938   set 9 0.951
+  x0.5   set 3 0.906   set 4 0.663   set 5 0.897   set 8 0.952   set 9 0.965
+  x1     set 3 0.942   set 4 0.743   set 5 0.871   set 8 0.947   set 9 0.972
+  x2     set 3 0.963   set 4 0.813   set 5 0.869   set 8 0.955   set 9 0.980
+  x4     set 3 0.972   set 4 0.869   set 5 0.873   set 8 0.970   set 9 0.986
+
+== B6. Same number of movements: bedside set + one aftereffect, lengthened to match the full battery
+  420 movements each (short set x3.82)
+  lengthened short set: AUC 0.984 +/- 0.002, 3-way 0.824 +/- 0.005
+  full battery:         AUC 0.987 +/- 0.001, 3-way 0.815 +/- 0.003
+  full minus short:     AUC 0.003 +/- 0.002, 3-way -0.009 +/- 0.004
+
+== B7. Does reversal help tell the causes apart, for each group (20,000 judgements per cell)
+  Healthy     seen: repeat 0.497, reverse 0.913   unseen: repeat 0.497, reverse 0.763
+  Sensory     seen: repeat 0.500, reverse 0.900   unseen: repeat 0.500, reverse 0.659
+  Cerebellar  seen: repeat 0.502, reverse 0.873   unseen: repeat 0.502, reverse 0.757
+  Mixed       seen: repeat 0.494, reverse 0.852   unseen: repeat 0.494, reverse 0.652
+  Noisy       seen: repeat 0.502, reverse 0.886   unseen: repeat 0.502, reverse 0.755
+
+== B8. Where the gain from reversed movements comes from (AUC, sensory against cerebellar, 10 repeats)
+  length x1: aftereffects, repeated                       0.860 +/- 0.007
+  length x1: aftereffects, reversed                       0.931 +/- 0.005
+  length x1: aftereffects repeated + reports repeated     0.858 +/- 0.007
+  length x1: aftereffects repeated + reports reversed     0.895 +/- 0.006
+  length x1: aftereffects reversed + reports reversed     0.946 +/- 0.003
+  length x3: aftereffects, repeated                       0.865 +/- 0.004
+  length x3: aftereffects, reversed                       0.938 +/- 0.004
+  length x3: aftereffects repeated + reports repeated     0.863 +/- 0.005
+  length x3: aftereffects repeated + reports reversed     0.932 +/- 0.004
+  length x3: aftereffects reversed + reports reversed     0.964 +/- 0.003
