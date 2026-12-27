@@ -1,0 +1,36 @@
+KPSK NOTE V1: REFERENCES AND OPEN POINTS (27 December 2026)
+
+1. HOW EACH SOURCE WAS READ
+Full text or most of it: Saad 2022; Lanczos 1950; Saad et al. 2000; de Roos & Hennig 2017 (main text); Petrik 2007; Léger et al. 1986 (main text, not its reference list); Hestenes & Stiefel 1952 (first nine tenths); Soodhalter et al. 2020 (first five sixths); Goudar 2023; Tafazoli 2025 (not the end of the Methods); Stachenfeld 2017; Monaghan 2015; Löwe 2025; Lu 2026 (preprint); Harkotte 2026.
+Abstract or record only: Abdou 2024 (abstract, plus group sizes from its PMC page); Erhel & Guyomarc'h 2000; Parks 2006; Pförtner 2025; Barreto 2017; Dayan 1993; Sadtler 2014; Farhat (the 1993 NASA report version).
+Not read: Krylov 1931 (described from Saad 2022, Lanczos 1950 and M. Botchev's short biography); Luzin 1931 (from Lanczos's footnote and the review in zbMATH); Wilson et al. 1982 (from Léger 1986 and a US defence report that calls it identical to Lanczos with full reorthogonalisation); Saad 2003 (standard textbook bound, used before in RLKF_004 and 007; checked here on 3,000 random spectra).
+
+Details worth knowing
+- Krylov's volume: Lanczos and Botchev give volume 7, pages 491-539. Saad gives volume 1. The note uses 7(4).
+- Luzin: Izvestiya 7, 903-958 (1931), from Lanczos. The journal issue was not confirmed.
+- Lanczos's footnote says that from reviews the two methods "coincide only in the point of departure" and that he had not read the papers.
+- Abdou 2024: the article number was not confirmed, so the note gives volume and DOI only.
+- One sleep study was left out because its text could not be opened: Westerberg 2025 (nap and analogical transfer).
+- Monaghan 2015: sleep beat wake directly (p = .009), but the combined comparison of gains against the wake group was only marginal (p = .085).
+- Lu 2026: 534 recruited, 137 completed both sessions.
+
+2. THE PROPOSAL'S CLAIMS, CHECKED
+Right: the chronology; the caution that Krylov 1931 is not conjugate gradients; the two-sign numbers (0.016396, 0.815025, 2.01%, -0.019999, +0.091222); the CG losses 0.815025, 0.798629, 0; the mixed-deadline loss 0.407513; the recording band 20-65 for gradient steps and its loss under CG; precedence credit V(j) - V(j-1) on a chain; the guarantee for an added search space; the warning that linear recurrence always lies in a Krylov space; CG ending within the number of distinct active eigenvalues.
+Needs correction:
+- "P and S live inside that gap." Papers 008 to 012 use no solver.
+- "Krylov importance high" for 011 and 012. Neither calls a solver.
+- "Krylov convergence stalls" on the 0.99-correlated pair. CG finishes that pair in two steps. Gradient steps stall.
+- The recording band vanishes under CG only for a fixed budget. 013 shows that a mixture of one-step and two-step visits restores it.
+- "Untrained objectives lying near the learned span should benefit." So they do for any learner that adds up old answers. The test has to leave the span of the answers.
+- "Memory cannot worsen an augmented solve." True for the added space. It fails for restarting (41% of random cases) and for projection (16%).
+- "An unrelated stored direction can interfere." Directions from finished practice never harm. The prediction needs the use and the practice depth to be stated.
+- Storing directions as "the most important new direction". Farhat et al. (1994) and Erhel & Guyomarc'h (2000) did the numerical part.
+Not examined: the ECRN, Vocabucapillary and Shapley sections, and the three proposed KPSK papers.
+
+3. OPEN POINTS
+- Novelty. The search was targeted. The twin-goal test and the sleep claim were not found elsewhere.
+- Table 3 excludes each rival in one simple form. Two storage formats pass, and a population subspace formed in practice should pass too.
+- The one-step claim against a carried-over old answer is numerical for CG. It is proved for fixed step rules and for the first answer.
+- The test needs eight hidden quantities. No human pilot exists, and people may not learn it.
+- Nothing yet shows that a real circuit is still unfinished at the test deadline.
+- 002 is cited as V1 because no V2 is in the shared files.
