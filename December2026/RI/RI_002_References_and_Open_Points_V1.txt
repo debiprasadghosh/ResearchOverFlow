@@ -1,0 +1,26 @@
+RI_002 V1: REFERENCES AND OPEN POINTS (27 December 2026)
+
+1. HOW EACH SOURCE WAS READ (through a page reader that returns extracts and summaries, so no paper was read line by line)
+Main text, in large part: Balabanov & Nouy 2021 (arXiv 1910.14378: introduction, Sections 2, 3 and 4); Gosselet et al. 2013 (arXiv 1301.7530: Sections 1, 2, 4 and 5); Carlberg et al. 2016 (arXiv 1512.05820: introduction, Section 4); Guido et al. 2024 (arXiv 2309.02156); Rubinstein et al. 2008; Dhillon et al. 2011; Herkert et al. 2023 (arXiv 2303.18072: the passages on dictionaries and the reference list); Pati et al. 1993; Soussen et al. 2011 (the selection rules); O & Lee 2026 (Sections 3.2 and 4.2); DeepSeek-V3.2 (Section 2.1); Haftka 2003 (a one-page review).
+Abstract or record only: Temlyakov 2000; Mallat & Zhang 1993; Fischer 1998 (the 1993 ICASE report abstract); Erhel & Guyomarc'h 2000, Saad et al. 2000, Farhat et al. 1994 and Soodhalter et al. 2020 (as read for the KPSK note V2, the last one in most of its text).
+Not opened: Kaulmann & Haasdonk 2013. The library page refused automated reading. It is described from Herkert et al., who call it a residual-based selection scheme for stationary elliptic problems. Read it before deposit, because it may be the earliest close precedent.
+RISA (github.com/llm-sys/RISA): the page could not be loaded in this session. Name, year and the remark on its residual come from the reading done in the main chat today.
+Your papers: RLKF_003 V2 (Section 4), RLKF_013 V3 (Sections 3.3 to 3.6), KPSK note V2.
+
+Details not confirmed: page range of Carlberg et al. 2016; volume and pages of Fischer 1998. They are left out of the list. The scan of Pati et al. reads "22nd" Asilomar conference; the 1993 meeting was the 27th, which the paper uses.
+
+2. YOUR PROPOSAL, POINT BY POINT
+Kept: the score, the exact residual, the fallback to a fresh direction, the separation from RLKF_003.
+Kept as known, with credit: two ReLU heads (an identity), conditional score, refitting, the bound (1 - rho gamma)^k.
+Changed:
+- "Conditional OMP restores RLKF_003's calibration." Refitting restores it, whichever score picks the directions. A CG solve restarted from the refitted answer loses it again.
+- "S-orthogonalise the store to raise access." It leaves the whole store's answer unchanged and can lower single matches (1 to 16/25 in the paper's example). On an S-orthogonal store scoring again never changes the order.
+- "Search by what is unresolved." With S fixed the first scores and the overlaps already contain it. With S changed it picks slightly better but costs a read each time.
+Dropped: morning and evening access (RI_003), any use of coverage gamma as an assumption. The store's worth can be computed instead (Proposition 4(d)).
+
+3. OPEN POINTS
+- Novelty. About a dozen targeted searches and the papers above. The staleness bounds are short consequences of Kantorovich's inequality and may be written down somewhere in the reanalysis or reduced-basis literature.
+- The study uses two small blocks (about 1,500 unknowns). Larger ones raise the cost of an old factor, which helps a store. The ratio of N to nonzeros per row is what Rule 1 depends on.
+- Scoring with an approximate search, or with sketched keys as in Balabanov & Nouy, was not tested. It is the most likely way for an index to win, and it would test the claim in Section 7 only if the store is still read in full.
+- 013 V4 is being written and may shorten its Section 3.5 to a citation. Proposition 1(b) here can then carry the gain formula. The pointer to "V3, Section 3.5" should be checked against V4.
+- "Residual Indexer" is close to RISA. This paper's title avoids it.
