@@ -1,0 +1,31 @@
+EARLY CONFLICT NOTE V1: REFERENCES AND OPEN POINTS (27 December 2026)
+
+1. HOW EACH SOURCE WAS READ
+Outside papers were read through a page-reading tool that answers questions about the text, not line by line. Treat every description as needing one look at the source before deposit.
+Main text, targeted questions: Li, Sra & Jegelka 2016 (Sections 3 to 5 and appendices); Artemev, Burt & van der Wilk 2021 (Lemma 3, Section 3.5); Kekatos & Giannakis 2012 (arXiv version, Sections II, V, VI); Meurant & Tichy 2013 (authors' manuscript, Section 4); ECMWF 2003 (IFS documentation, Section 2.6.2).
+Abstract or record only: Arioli & Gratton 2012; Bolte & Goschke 2005; Lauterman & Ackerman 2019; Fernandez Cruz, Arango-Munoz & Volz 2016.
+The user's own papers: RLKF_003 V2 and RLKF_006 V2 in full or nearly so; A Cellular Sheaf of Neural Vocabularies V2, Propositions 2 to 4; RLKF_004 V2 for its title and its role in RLKF_006.
+Not read: Gibbs & MacKay 1997 (credited in the text only through Artemev et al.); Scheffe's own paper (the method is named, described from encyclopaedia pages, and not in the reference list).
+
+Details
+- Artemev et al. work with y'K^-1 y for a Gaussian process. Their bounds are the same algebra with K = S. Their upper bound with no preconditioner is, they say, the Gibbs-MacKay bound.
+- Li et al. stop as soon as the bounds decide a comparison (their Algorithm 2). This is the closest earlier work to the alarm.
+- Kekatos & Giannakis say that the chi-square and largest-residual tests rely on the finished least-squares residuals. Their power-flow setting is their own. Proposition 1 covers linear estimates only.
+- ECMWF's default was NITERQC = 40. The page read is for cycle 25r1. Later cycles may differ.
+- Lauterman & Ackerman: discrimination was reliable in Experiment 2 and inconsistent in Experiment 1. A published correction concerns one word in the procedure.
+- Looked at and left out: Michel 2014 (the Bennett-Talagrand criterion on the minimum of the cost function); Payne & Duggan 2011 on giving up (volume and pages not confirmed); Ragni et al. on consistent sets of spatial statements (judged only after the last statement).
+
+2. WHAT IS KNOWN AND WHAT IS NOT
+Known: c^2 is the innovation statistic; both bounds; stopping when bounds pass a threshold; sharper bounds from the CG coefficients; protection of every contrast at once; early feelings of coherence or error in people.
+Not found in a targeted search: Proposition 2 (the excess must beat the squared tolerance), Proposition 3 as an alarm time, Proposition 4 as a reversal of the order, and the locked-map test. The mathematics in each is elementary, so an earlier statement may exist.
+
+3. THE SCOUT RUN
+28.5 against 48 steps was right for its setting, with the plain bound. Here the plain bound gives 28, the contrast 18 and the calculation on the readings 11. The conflicts in that run were very large, a median of 537 above the threshold. Near the threshold the answer comes first.
+
+4. OPEN POINTS
+- RLKF_006 V2, Section 2.1, warns about continuous monitoring. The note adds that the warning does not apply to repeated looks at one finished set of readings.
+- The step counts depend on the random families chosen, above all on how strong the readings are against the prior (29 and 43 steps at about nine to one, 4 and 9 at about one to one). Proposition 2 does not.
+- Table 2 comes from artificial movers. The rule "finish first" is given the true remaining error, which no person has.
+- Someone who sums notes round a loop, or who discounts locked towns, is only partly excluded.
+- Propositions assume a linear model, a proper prior and known noise.
+- Equations are native Word equations. The preview used here cannot draw them, so only their code was checked.
