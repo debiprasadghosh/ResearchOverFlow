@@ -1,0 +1,22 @@
+# JEPR: has it been done? (30 December 2026)
+
+**Short answer.** The picture "cerebellum = predictor in a joint embedding system" is already in print, as robot engineering. The claim about *collapse and the wiring* I did not find anywhere. One published result goes against the simplest form of that claim.
+
+"Text" means that the article was read through a reading tool, up to about its first 100,000 characters. "Abstract" means only that.
+
+| Study | What it claims | Cerebellum as the predictor? | Treats collapse? | What it leaves for JEPR | Read |
+|---|---|---|---|---|---|
+| **Lee 2026, Brain-VPA** (arXiv:2612.16461, December) | An eight-part robot design. The cerebellar module holds a forward model that predicts the next hidden code from the present code, the chosen primitive and a copy of the command | **Yes, and it is a JEPA predictor** | It guards against it with a VICReg penalty and a frozen encoder. No biological reason is given | It says itself that the brain names are no claim about brains. The code comes from a "thalamic" encoder, not from cortex. No climbing fibres, no test | Text |
+| **Bhatia, Gershman & Amematsro 2026** (bioRxiv 2026.11.14.765964, November) | A cerebellar forward model predicts the next state, helped by a hidden context from the medial temporal lobe. The error updates that context | **Yes, as a forward model** | No. The target is the observed state itself, so the question does not arise | The target is not a learned code. The error *does* leave the cerebellum and train the other structure, the opposite of JEPR's block | Text |
+| **Boven et al. 2023; Pemberton et al. 2021** | The cerebellum predicts the *feedback* (gradient) that cortex will get, so that cortex can learn before it comes | It predicts, but a teaching signal and not a sensory code | No | **The main rival.** Here cortex learns *from* the cerebellum. If this is right, disturbing the olive must harm cortical learning | Text |
+| **Silbaugh et al. 2025** (eLife 109183) | In mice, light-driven climbing-fibre activity during whisker stimulation stopped the usual strengthening of responses in somatosensory cortex | Not a model | No | **Evidence against a complete block.** The signal reaches cortex through the cerebellar nuclei, zona incerta and thalamus. Climbing fibres driven alone caused no lasting change. The stimulation was artificial, and removing climbing-fibre activity was not reported in the text I could read | Text |
+| **Mohammadi, Halvagal & Zenke 2026** (eLife 110895) | A cortical circuit as a JEPA: encoder, integrator, predictor | No, all within one cortical circuit. No movement signal | Yes. An asymmetric design with a fast-learning predictor | The predictor sits next to the code. Cerebellum not found in the text read | Text (bioRxiv) |
+| **Vasilevskaya & Keller 2026** (eLife 110827) | Layer 2/3 predicts layer 5 activity, JEPA-style | No | No | As above | Text |
+| **Kermani Nejad et al. 2025** | Layer 2/3 predicts, layer 5 is the target | No | Yes, by making layer 5 also rebuild its input | A cortical guard that JEPR can borrow | Text |
+| **Anderson et al. 2012** | The cerebellum predicts the sensory effect of a movement. The superior colliculus compares, and sends the teaching signal back | **Yes, with the tectum in the loop** | No, the target is the sensed signal | The loop's oldest close relative. No learned code | Text |
+| **Ito 2008** | The cerebellum copies models held in cortex | Close | No | A cortical target for the cerebellum is his idea | **Title only.** The article would not open |
+| **V-JEPA 2-AC** (Assran et al. 2025) | A predictor driven by actions, trained on a *frozen* encoder | No brain claim | The frozen encoder makes it moot | **The true engineering twin of JEPR's block** | Text |
+| **Pose-JEPA** (Ito, Saito & Hatano 2026) | Predicts the code of a new view from a camera movement | No | Not said in the abstract | A "renderer in code space", without a brain | **Abstract** |
+| **Your JERA002** (v2.1) | Wall 5: no climbing-fibre error may ever write into the world model | Yes, as a body model | It proves zero drift, not collapse | The block is already yours, as a rule for robots | Text |
+
+**What is left as new.** (1) The claim that in the brain the *place where the error is delivered* decides who can cause collapse. (2) A statement of what that does and does not protect. (3) An experiment that separates JEPR from the Boven rival. All three only "as far as this search shows".
