@@ -1,0 +1,228 @@
+"""Data figures for the figure brief of 'Is the last layer all you need...' V11.
+
+Every number comes from V11: Table 1 (Fig 2.2), Proposition 3 and Table 3 (Fig 4.3),
+Section 5.1 and Table 4 (Fig 5.1), Table 6 and the margins (8d) (Fig 6.3), Section 6.6 (Fig 6.4).
+Run:  python3 make_figures.py OUTDIR      (needs matplotlib)
+Writes PNG (300 dpi) and SVG for each figure, a palette swatch, and prints the checks it makes.
+"""
+import sys, os, math
+from fractions import Fraction as Fr
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else "."
+os.makedirs(OUT, exist_ok=True)
+plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10, "axes.spines.top": False,
+                     "axes.spines.right": False, "svg.fonttype": "none"})
+
+# ---------------------------------------------------------------- palette: one colour per meaning (Okabe-Ito)
+PAL = {
+    "Monday / P8":            "#E69F00",  # orange
+    "Friday / P12":           "#CC79A7",  # reddish purple
+    "Middle depth (x, M)":    "#009E73",  # bluish green
+    "Final depth (y, F)":     "#0072B2",  # blue
+    "Instruction z":          "#56B4E9",  # sky blue
+    "Bypass h to y":          "#F0E442",  # yellow, always with a dark outline
+    "Alarm, threshold, fail": "#D55E00",  # vermillion
+    "Neutral, serial, train": "#7F7F7F",  # grey
+}
+fails = []
+def check(name, ok, detail=""):
+    print(("PASS " if ok else "FAIL ") + name + (" [" + detail + "]" if detail else ""))
+    if not ok: fails.append(name)
+
+def save(fig, name):
+    for ext in ("png", "svg"):
+        fig.savefig(os.path.join(OUT, name + "." + ext), dpi=300, bbox_inches="tight")
+    plt.close(fig)
+
+# ---------------------------------------------------------------- colour-vision check (Machado et al. 2009, severity 1.0)
+def srgb_to_lin(c):
+    c = c / 255.0
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+def lin_to_srgb(c):
+    c = min(max(c, 0.0), 1.0)
+    return 255.0 * (12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055)
+MACHADO = {
+    "protan": [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]],
+    "deutan": [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]],
+    "tritan": [[1.255528, -0.076749, -0.178779], [-0.078411, 0.930809, 0.147602], [0.004733, 0.691367, 0.303900]],
+}
+def hex2rgb(h): return [int(h[i:i + 2], 16) for i in (1, 3, 5)]
+def simulate(h, kind):
+    lin = [srgb_to_lin(v) for v in hex2rgb(h)]
+    m = MACHADO[kind]
+    return [lin_to_srgb(sum(m[i][k] * lin[k] for k in range(3))) for i in range(3)]
+def to_lab(rgb):
+    lin = [srgb_to_lin(v) for v in rgb]
+    X = 0.4124 * lin[0] + 0.3576 * lin[1] + 0.1805 * lin[2]
+    Y = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+    Z = 0.0193 * lin[0] + 0.1192 * lin[1] + 0.9505 * lin[2]
+    f = lambda t: t ** (1 / 3) if t > 0.008856 else 7.787 * t + 16 / 116
+    fx, fy, fz = f(X / 0.95047), f(Y), f(Z / 1.08883)
+    return (116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz))
+def dE(a, b): return math.dist(to_lab(a), to_lab(b))
+names = list(PAL)
+worst = {}
+for kind in ("normal", "protan", "deutan", "tritan"):
+    mind, pair = 1e9, None
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            a, b = PAL[names[i]], PAL[names[j]]
+            ra = hex2rgb(a) if kind == "normal" else simulate(a, kind)
+            rb = hex2rgb(b) if kind == "normal" else simulate(b, kind)
+            d = dE(ra, rb)
+            if d < mind: mind, pair = d, (names[i], names[j])
+    worst[kind] = (mind, pair)
+    print("closest pair under %s vision: %s vs %s, delta E = %.1f" % (kind, pair[0], pair[1], mind))
+# Pairs that appear together in one figure must stay apart under every simulation
+together = [("Monday / P8", "Friday / P12"), ("Middle depth (x, M)", "Final depth (y, F)"),
+            ("Bypass h to y", "Neutral, serial, train"), ("Instruction z", "Final depth (y, F)"),
+            ("Alarm, threshold, fail", "Neutral, serial, train"), ("Middle depth (x, M)", "Bypass h to y")]
+for a, b in together:
+    ds = [dE(simulate(PAL[a], k), simulate(PAL[b], k)) for k in ("protan", "deutan", "tritan")]
+    check("palette: %s vs %s stays apart (min delta E %.1f >= 10)" % (a, b, min(ds)), min(ds) >= 10)
+
+fig, ax = plt.subplots(figsize=(7.2, 2.6)); ax.axis("off")
+for k, (name, col) in enumerate(PAL.items()):
+    r, c = divmod(k, 2)
+    ax.add_patch(Rectangle((c * 3.6, -r * 0.62), 0.5, 0.45, color=col, ec="#333333", lw=0.8))
+    ax.text(c * 3.6 + 0.65, -r * 0.62 + 0.22, "%s  %s" % (name, col), va="center", fontsize=9)
+ax.set_xlim(0, 7.2); ax.set_ylim(-2.3, 0.6)
+save(fig, "palette")
+
+# ---------------------------------------------------------------- Fig 2.2: Table 1 as three 16 x 16 boards
+def entropy(p): return -sum(v * math.log2(v) for v in p if v > 0)
+boards = {
+    "A  Same eight atoms every record": [list(range(8))] * 32,
+    "B  Eight atoms per record, balanced": [list(range(8 * e, 8 * e + 8)) for e in range(32)],
+    "C  One unique atom per record": [[e] for e in range(256)],
+}
+expect = {"A": (3, 3, 0), "B": (8, 3, 5), "C": (8, 0, 8)}
+fig, axes = plt.subplots(1, 3, figsize=(9.6, 3.6))
+for ax, (title, recs) in zip(axes, boards.items()):
+    use = [0] * 256
+    for r in recs:
+        for a in r: use[a] += 1 / (len(recs) * len(r))
+    hA = entropy(use); hAX = sum(entropy([1 / len(r)] * len(r)) for r in recs) / len(recs)
+    key = title[0]
+    check("Table 1 board %s: %.0f, %.0f, %.0f bits" % (key, hA, hAX, hA - hAX), all(abs(x - y) < 1e-9 for x, y in zip((hA, hAX, hA - hAX), expect[key])))
+    one = set(recs[0])
+    for a in range(256):
+        y, x = divmod(a, 16)
+        ever = use[a] > 0
+        ax.add_patch(Rectangle((x, 15 - y), 0.9, 0.9, color=(PAL["Middle depth (x, M)"] if a in one else ("#CFCFCF" if ever else "#F4F4F4")), lw=0))
+    ax.set_xlim(0, 16); ax.set_ylim(0, 16); ax.set_aspect("equal"); ax.axis("off")
+    ax.set_title("%s\nD = %.0f bits" % (title, hA - hAX), fontsize=9)
+fig.text(0.5, 0.02, "Green: atoms one record uses.  Light grey: atoms used by some record.  White: never used.", ha="center", fontsize=8.5)
+save(fig, "fig2_2_three_boards")
+
+# ---------------------------------------------------------------- Fig 4.3: Proposition 3 staircase
+kappa, theta, a0, T = Fr(1, 5), Fr(1), Fr(0), 24
+drives = [Fr(8, 10), Fr(1), Fr(11, 10), Fr(3, 2), Fr(2), Fr(5)]
+table3 = {Fr(8, 10): (None, 0), Fr(1): (None, 0), Fr(11, 10): (11, 9.09), Fr(3, 2): (5, 20), Fr(2): (4, 25), Fr(5): (1, 100)}
+def trace(d):
+    a, pts, fires = a0, [(0, float(a0))], []
+    for n in range(1, T + 1):
+        u = (1 - kappa) * a + kappa * d
+        pts.append((n, float(u)))
+        if u >= theta:
+            fires.append(n); a = a0; pts.append((n, float(a0)))
+        else:
+            a = u
+    return pts, fires
+fig, axes = plt.subplots(2, 3, figsize=(9.6, 5.2), sharex=True, sharey=True)
+for ax, d in zip(axes.flat, drives):
+    pts, fires = trace(d)
+    first = fires[0] if fires else None
+    rate = round(100 / first, 2) if first else 0
+    check("Fig 4.3 drive %s: first request %s, %s per 100 steps (Table 3)" % (float(d), first, rate), (first, rate) == table3[d])
+    ax.plot([p[0] for p in pts], [p[1] for p in pts], "-", color="#333333", lw=1.4)
+    for n in fires:
+        ax.plot([n], [1.0], marker="v", color=PAL["Alarm, threshold, fail"], ms=5, ls="none")
+    ax.axhline(1.0, color=PAL["Alarm, threshold, fail"], ls="--", lw=1.1)
+    ax.set_title("d = %g: %s" % (float(d), ("never fires" if not first else "request every %d step%s (%g per 100)" % (first, "" if first == 1 else "s", rate))), fontsize=8.5)
+    ax.set_ylim(-0.03, 1.3); ax.set_xlim(0, T); ax.set_xticks(range(0, T + 1, 4))
+for ax in axes[1]: ax.set_xlabel("Update step")
+for ax in axes[:, 0]: ax.set_ylabel("Accumulator level")
+fig.suptitle("Proposition 3 and Table 3: κ = 0.2, θ = 1 (dashed), a₀ = 0; triangles mark requests, each followed by a reset to a₀", fontsize=9.5)
+fig.tight_layout()
+save(fig, "fig4_3_staircase")
+
+# ---------------------------------------------------------------- Fig 5.1: Section 5.1 crossover
+fig, ax = plt.subplots(figsize=(6.4, 4.0))
+rho = [i / 100 for i in range(101)]
+ax.plot([100 * r for r in rho], [1 - r for r in rho], color=PAL["Middle depth (x, M)"], lw=2.2, label="Middle record keeps platform group U: R(M) = 1 − ρ")
+ax.plot([100 * r for r in rho], rho, color=PAL["Final depth (y, F)"], lw=2.2, ls="--", label="Final record keeps train class Ξ: R(F) = ρ")
+for r, txt in ((0.2, "Final lower\n0.20 vs 0.80"), (0.5, "Tie\n0.50"), (0.8, "Middle lower\n0.20 vs 0.80")):
+    RM, RF = 1 - r, r
+    check("Fig 5.1 at %d%%: middle %.2f, final %.2f (Table 4)" % (100 * r, RM, RF), abs(RF - RM - (2 * r - 1)) < 1e-12)
+    ax.plot([100 * r] * 2, [RM, RF], "o", color="#333333", ms=4)
+    ax.annotate(txt, xy=(100 * r, 0.5), xytext=(100 * r, 1.05), ha="center", fontsize=8.5)
+ax.set_xlabel("Share of delayed questions that ask for platform group (%)")
+ax.set_ylabel("Optimal log loss (bits per question, lower is better)")
+ax.set_ylim(0, 1.2); ax.legend(fontsize=8, loc="lower center", frameon=False, bbox_to_anchor=(0.5, -0.42))
+ax.set_title("Two fixed one-bit codes (Section 5.1)", fontsize=10)
+save(fig, "fig5_1_crossover")
+
+# ---------------------------------------------------------------- Fig 6.3: Table 6 bars and the five margins
+serial = {"MM": Fr(60, 100), "MF": Fr(50, 100)}
+rows = [("Baseline deteriorates", Fr(80, 100), Fr(50, 100)), ("Endpoint improves", Fr(60, 100), Fr(30, 100)), ("Both improve", Fr(55, 100), Fr(30, 100))]
+exp6 = {"Baseline deteriorates": (0, Fr(20, 100), Fr(20, 100)), "Endpoint improves": (Fr(20, 100), 0, Fr(20, 100)), "Both improve": (Fr(20, 100), Fr(-5, 100), Fr(15, 100))}
+fig, axes = plt.subplots(1, 4, figsize=(13, 4.2), gridspec_kw={"width_ratios": [1, 1, 1, 1.6]})
+for ax, (name, nMM, nMF) in zip(axes[:3], rows):
+    C1, C0 = serial["MF"] - nMF, nMM - serial["MM"]
+    G = (nMM - nMF) - (serial["MM"] - serial["MF"])
+    check("Table 6 %s: C1 %s, C0 %s, Gamma %s" % (name, C1, C0, G), (C1, C0, G) == exp6[name] and G == C1 + C0)
+    xs = [0, 1, 2.6, 3.6]
+    vals = [serial["MM"], serial["MF"], nMM, nMF]
+    cols = [PAL["Neutral, serial, train"]] * 2 + ["#000000"] * 2
+    bars = ax.bar(xs, [float(v) for v in vals], color=cols, width=0.8)
+    for b_, v in zip(bars, vals): ax.text(b_.get_x() + 0.4, float(v) + 0.015, "%.2f" % float(v), ha="center", fontsize=8)
+    ax.set_xticks(xs, ["MM", "MF", "MM", "MF"]); ax.set_ylim(0, 0.95)
+    ax.text(0.5, -0.19, "serial", ha="center", transform=ax.get_xaxis_transform(), fontsize=8)
+    ax.text(3.1, -0.19, "nested", ha="center", transform=ax.get_xaxis_transform(), fontsize=8)
+    verdict = "fails the endpoint check (C₁ = 0)" if C1 <= 0 else "passes the endpoint check\n(point values only)"
+    ax.set_title("%s\nC₁ = %+.2f, C₀ = %+.2f, Γ = %+.2f\n%s" % (name, float(C1), float(C0), float(G), verdict), fontsize=8)
+axes[0].set_ylabel("Delayed platform log loss (bits)")
+ax = axes[3]
+delta = eps = Fr(2, 100)
+# Row 2 of Table 6 with a hypothetical tap gain of 0.10 and hypothetical bounds (not from any data)
+point = {"Δ(nested)": Fr(30, 100), "Γ − δ": Fr(20, 100) - delta, "C₁ − δ": Fr(20, 100) - delta, "C₂ − δ": Fr(10, 100) - delta, "ε − C₀": eps - 0}
+half = {"Δ(nested)": 0.05, "Γ − δ": 0.06, "C₁ − δ": 0.06, "C₂ − δ": 0.05, "ε − C₀": 0.03}
+for k, (lab, v) in enumerate(point.items()):
+    lo, hi = float(v) - half[lab], float(v) + half[lab]
+    col = "#000000" if lo > 0 else PAL["Alarm, threshold, fail"]
+    ax.plot([lo, hi], [4 - k] * 2, color=col, lw=3); ax.plot(float(v), 4 - k, "o", color=col)
+    ax.text(0.42, 4 - k, ("lower bound > 0" if lo > 0 else "includes 0: unresolved"), va="center", fontsize=7.5, color=col)
+ax.axvline(0, color="#333333", lw=1)
+ax.set_yticks(range(5), list(point)[::-1]); ax.set_xlim(-0.08, 0.68)
+ax.set_xlabel("Margin (bits); hypothetical bounds")
+ax.set_title("Five margins (8d): support needs every\n95% lower bound above zero", fontsize=8.5)
+check("Fig 6.3 margins use Table 6 row 2 with delta = eps = 0.02 and C2 = 0.10", [float(v) for v in point.values()] == [0.30, 0.18, 0.18, 0.08, 0.02])
+fig.subplots_adjust(wspace=0.45)
+save(fig, "fig6_3_baseline_trap")
+
+# ---------------------------------------------------------------- Fig 6.4: byte receipt (Section 6.6)
+N, s, w, j = 65536, 8, 8, 32
+atom = math.ceil(math.log2(N))
+bars = [("Shared code: 8 slots, one address", [("atom id", atom, "#4F4F4F"), ("signed weight", w, "#A0A0A0")] * s + [("address", j, "#000000")]),
+        ("Independent key and value: 16 slots, one address", [("atom id", atom, "#4F4F4F"), ("signed weight", w, "#A0A0A0")] * (2 * s) + [("address", j, "#000000")]),
+        ("Equal budget: 4 key + 4 value slots, one address", [("atom id", atom, "#4F4F4F"), ("signed weight", w, "#A0A0A0")] * s + [("address", j, "#000000")])]
+totals = [sum(b[1] for b in segs) for _, segs in bars]
+check("Fig 6.4 bits 224, 416, 224 (Section 6.6)", totals == [224, 416, 224], str(totals))
+check("Fig 6.4: 131,072 records x 28 bytes = 3.5 MiB", 131072 * 224 / 8 / 2 ** 20 == 3.5)
+fig, ax = plt.subplots(figsize=(9, 2.8))
+for k, (lab, segs) in enumerate(bars):
+    x = 0
+    for _, width, col in segs:
+        ax.add_patch(Rectangle((x, 2 - k), width, 0.6, color=col, ec="white", lw=0.4)); x += width
+    ax.text(0, 2 - k + 0.72, "%s: %d bits = %d bytes" % (lab, x, x // 8), fontsize=8.5)
+ax.set_xlim(0, 430); ax.set_ylim(-0.2, 3.0); ax.set_yticks([]); ax.set_xlabel("Bits per archived token")
+ax.set_title("Dark grey 16-bit atom id · light grey 8-bit signed weight · black 32-bit address.  At 131,072 tokens the shared code is 3.5 MiB.", fontsize=8.5)
+save(fig, "fig6_4_byte_receipt")
+
+print("\n%d failures" % len(fails))
+sys.exit(1 if fails else 0)

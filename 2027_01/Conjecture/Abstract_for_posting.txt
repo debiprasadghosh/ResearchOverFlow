@@ -1,0 +1,5 @@
+Abstract (for the form on the site where you post; it is not in the paper)
+
+No brain, machine or engineering team can remember everything. Which small detail will matter tomorrow, and how could anyone know today? This essay ranks one hundred conjectures from my 2026 research in neuroscience, artificial intelligence and engineering. Each is a plain claim with a proposed test. The ranking asks which uncertainty would be most useful to resolve next, and it does not say which claims are most likely to be true. Sixty entries come from Book VIII, From Events to Conjectures, twenty-five from the Stability of Intelligence series and fifteen from companion papers. No new experiments were conducted for the catalogue.
+
+Keywords: memory, forgetting, conjectures, falsifiability, neuroscience, artificial intelligence, reinforcement learning, replay
