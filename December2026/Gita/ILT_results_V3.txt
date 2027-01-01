@@ -1,0 +1,54 @@
+1098 graph/anchor and equally many graph/reset cases passed
+parities unchanged optimal mistakes out of 24: 0
+parities reset A optimal mistakes out of 24: 8
+raw AB unchanged optimal mistakes out of 24: 8
+raw AB reset A optimal mistakes out of 24: 8
+parities plus A unchanged optimal mistakes out of 24: 0
+parities plus A reset A optimal mistakes out of 24: 0
+
+PART 2. Propositions 1 and 2 under every sequence of actions
+ Proposition 1, all sequences: 1098 cases, 0 failures
+ Proposition 2, resets and copies in any mixture: 4130 cases through three switches (all of them), 4000 random cases with four; 0 failures
+ Copies inside a component add nothing: 75 graphs, 0 failures
+ Two separate pairs AB, CD. Differences: 2 bits; copy C onto A allowed: 3 ; reset A allowed: 3 ; reset A and C: 4
+
+PART 3. The root code
+ exact after 53840 random toggles, resets and copies on graphs of 2 to 20 switches; stored bits per answer, at most: 2
+
+PART 4. Deleting from the triangle
+ raw settings only, best two to keep: error 1/3
+ all six records available, best two to keep: error 0
+ one at a time from all six down to two: exact with chance 17/30 = 0.567 ; mean error 13/90 = 0.144
+ one at a time from the three differences: exact with chance 1
+ reset of A allowed, down to three: exact with chance 1
+
+PART 5. Lowest possible error on the triangle, any encoder
+ differences, one bit below the bound (B=1): 1/4
+ no action or reset A, equally often, one bit below the bound (B=2): 1/6
+ at the bound: 0 0
+
+PART 6. The test in Section 8
+ V1 design, 12-20 switches, every switch may be reset
+  edge chance 0.05: follow-up outside the first question's component 0.458; no saving over raw settings 0.001
+  edge chance 0.12: follow-up outside the first question's component 0.151; no saving over raw settings 0.119
+  edge chance 0.2: follow-up outside the first question's component 0.019; no saving over raw settings 0.573
+ V2 design, 4-8 switches: mean n 6.0, components 2.12, edges 4.4, bits saved over raw 1.12 (0.186 of n)
+  follow-up outside the first question's component 0.444; error before any action: root code 0, best subset of raw settings 0.140, opening only the first question's component 0.224
+ V2 design, 12-20 switches: mean n 16.0, components 4.69, edges 13.5, bits saved over raw 2.59 (0.162 of n)
+  follow-up outside the first question's component 0.724; error before any action: root code 0, best subset of raw settings 0.068, opening only the first question's component 0.360
+ surprise reset of a random switch, differences only: error 0.0640; 1/n averages 0.0641
+
+PART 7. True coverage of nominal 95% intervals for a mean, normal data
+ 10 seeds: percentile bootstrap 0.904, t interval 0.953
+ 20 seeds: percentile bootstrap 0.931, t interval 0.951
+
+PART 8. Bounded horizons. Complete partition and one-step successor checks
+1 switches: 2 graphs with action lists
+2 switches: 32 graphs with action lists
+3 switches: 4096 graphs with action lists
+4 switches: 1000 graphs with action lists
+5 switches: 1000 graphs with action lists
+6130 cases and 27484 horizon comparisons
+AB with C to A, D to C and reset D: [1, 2, 3, 4, 4]
+Uniform all-continuations score: all 14 chain budgets passed.
+All assertions passed.
